@@ -40,10 +40,17 @@ class Settings:
     refresh_interval_hours: float = 12.0
     hotkeys_enabled: bool = True
     fps_cap: int = 30
+    locale: str = "en_us"           # launch locale (robloxLocale / gameLocale)
+    compact: bool = False           # denser UI spacing
+    start_with_windows: bool = False
+    server_region: str = "auto"     # preferred region for smart join, or "auto"
     labels: dict = field(default_factory=dict)
     afk_excluded: list = field(default_factory=list)
     hotkeys: dict = field(default_factory=dict)   # action -> spec, e.g. "Ctrl+Alt+F5"
     theme_colors: dict = field(default_factory=dict)   # color-key -> hex override
+    theme_presets: dict = field(default_factory=dict)  # name -> {color-key: hex}
+    fastflags: dict = field(default_factory=dict)      # Orbit-managed FastFlags (the live set)
+    fastflag_profiles: dict = field(default_factory=dict)  # name -> {flag: value}
 
     @classmethod
     def load(cls) -> "Settings":
@@ -102,7 +109,7 @@ class MultiInstance:
         self._handles.clear()
 
 
-# --------------------------------------------------------------------------- FPS cap (fast flag)
+# --------------------------------------------------------------------------- FastFlags (engine settings)
 def _roblox_version_dirs() -> list[Path]:
     local = Path(os.environ.get("LOCALAPPDATA", ""))
     roots = [local / "Roblox" / "Versions", local / "Bloxstrap" / "Versions",
@@ -114,12 +121,70 @@ def _roblox_version_dirs() -> list[Path]:
     return dirs
 
 
-def set_fps_cap(fps: int | None) -> tuple[int, str]:
-    """Writes DFIntTaskSchedulerTargetFps into every ClientAppSettings.json.
+# The ONLY FastFlags Roblox honours when written to ClientAppSettings.json, per the
+# official allowlist (announced 2025-09-29). A flag outside this set is silently
+# ignored by the client — with no penalty for trying. Keep Orbit honest: only
+# promise an effect for these. Roblox may change the list at any time.
+# https://devforum.roblox.com/t/allowlist-for-local-client-configuration-via-fast-flags/3966569
+FASTFLAG_ALLOWLIST = {
+    "DFIntCSGLevelOfDetailSwitchingDistance",
+    "DFIntCSGLevelOfDetailSwitchingDistanceL12",
+    "DFIntCSGLevelOfDetailSwitchingDistanceL23",
+    "DFIntCSGLevelOfDetailSwitchingDistanceL34",
+    "FFlagHandleAltEnterFullscreenManually",
+    "DFFlagTextureQualityOverrideEnabled",
+    "DFIntTextureQualityOverride",
+    "FIntDebugForceMSAASamples",
+    "DFFlagDisableDPIScale",
+    "FFlagDebugGraphicsPreferD3D11",
+    "FFlagDebugGraphicsPreferVulkan",
+    "FFlagDebugGraphicsPreferOpenGL",
+    "FFlagDebugSkyGray",
+    "DFFlagDebugPauseVoxelizer",
+    "DFIntDebugFRMQualityLevelOverride",
+    "FIntFRMMaxGrassDistance",
+    "FIntFRMMinGrassDistance",
+    "FIntGrassMovementReducedMotionFactor",
+}
 
-    Applies on the next client launch. Bootstrappers (Bloxstrap/Fishstrap) may
-    overwrite this file – use their own FPS setting in that case.
+# The FPS-cap flag is NOT allowlisted — a vanilla client ignores it; it only works
+# through a Bloxstrap/Fishstrap FPS unlocker. We still let users set it (no penalty)
+# but the UI is honest about that. Orbit "manages" these keys in ClientAppSettings.json:
+# applying Orbit's set strips any previously-managed key that is now unset, while
+# leaving foreign keys (e.g. ones Bloxstrap wrote) untouched.
+FPS_CAP_FLAG = "DFIntTaskSchedulerTargetFps"
+ORBIT_MANAGED_FLAGS = FASTFLAG_ALLOWLIST | {FPS_CAP_FLAG}
+
+
+def is_allowlisted(flag: str) -> bool:
+    """True if Roblox's vanilla client will actually honour this flag."""
+    return flag in FASTFLAG_ALLOWLIST
+
+
+def read_fastflags() -> dict:
+    """Current ClientAppSettings.json from the first install that has one (merged
+    view). Returns {} if none exists yet."""
+    for d in _roblox_version_dirs():
+        cfg = d / "ClientSettings" / "ClientAppSettings.json"
+        if cfg.exists():
+            try:
+                return json.loads(cfg.read_text("utf-8"))
+            except Exception:
+                pass
+    return {}
+
+
+def apply_fastflags(flags: dict) -> tuple[int, str]:
+    """Write Orbit's managed FastFlags into every install's ClientAppSettings.json.
+
+    Non-destructive to foreign keys: for each install we drop only Orbit-managed
+    keys (and any key we're about to set), then merge in `flags`. Values that are
+    None or "" are treated as "unset" and removed. Applies on the next launch.
+    Bootstrappers (Bloxstrap/Fishstrap) rewrite this file on their own launch, so
+    there set the flags in their menu instead.
     """
+    clean = {k: v for k, v in (flags or {}).items() if v not in (None, "")}
+    strip = ORBIT_MANAGED_FLAGS | set(clean)
     dirs = _roblox_version_dirs()
     n = 0
     for d in dirs:
@@ -129,10 +194,9 @@ def set_fps_cap(fps: int | None) -> tuple[int, str]:
             data = json.loads(cfg.read_text("utf-8")) if cfg.exists() else {}
         except Exception:
             data = {}
-        if fps:
-            data["DFIntTaskSchedulerTargetFps"] = int(fps)
-        else:
-            data.pop("DFIntTaskSchedulerTargetFps", None)
+        for k in strip:
+            data.pop(k, None)
+        data.update(clean)
         try:
             cfg_dir.mkdir(exist_ok=True)
             cfg.write_text(json.dumps(data, indent=2), "utf-8")
@@ -141,8 +205,7 @@ def set_fps_cap(fps: int | None) -> tuple[int, str]:
             pass
     if not dirs:
         return 0, "No Roblox installation found"
-    return n, (f"FPS cap {fps} written to {n} install(s) – restart clients to apply" if fps
-               else f"FPS cap removed from {n} install(s)")
+    return n, f"Saved {len(clean)} flag(s) to {n} install(s) — restart clients to apply"
 
 
 # --------------------------------------------------------------------------- global hotkeys

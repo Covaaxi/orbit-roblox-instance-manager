@@ -66,6 +66,16 @@ def reset_colors() -> None:
     _recompute_derived()
 
 
+_COMPACT = False
+
+
+def set_compact(on: bool) -> None:
+    """Denser UI: smaller base font + control heights. Read by stylesheet() at build
+    time, so call before app.setStyleSheet(stylesheet()). Applies on restart."""
+    global _COMPACT
+    _COMPACT = bool(on)
+
+
 def qc(name: str, alpha: int | None = None) -> QColor:
     c = QColor(C.get(name, name))
     if alpha is not None:
@@ -123,8 +133,10 @@ I = {
 
 def stylesheet() -> str:
     f = ui_font()
+    fs = 12 if _COMPACT else 13
+    mh = 30 if _COMPACT else 34
     return f"""
-* {{ font-family: '{f}'; color: {C['text']}; font-size: 13px; }}
+* {{ font-family: '{f}'; color: {C['text']}; font-size: {fs}px; }}
 QMainWindow, #Root {{ background: {C['bg']}; }}
 #StickyHeader {{ background: {C['bg']}; border-bottom: 1px solid {C['border']}; }}
 QToolTip {{ background: {C['surface3']}; color: {C['text']}; border: 1px solid {C['border_hi']};
@@ -152,7 +164,7 @@ QToolTip {{ background: {C['surface3']}; color: {C['text']}; border: 1px solid {
 #Inset {{ background: {C['surface2']}; border-radius: {RADIUS['md']}px; }}
 
 QPushButton {{ background: {C['surface2']}; border: 1px solid {C['border']}; border-radius: 9px;
-              padding: 0 14px; min-height: 34px; font-weight: 500; }}
+              padding: 0 14px; min-height: {mh}px; font-weight: 500; }}
 QPushButton:hover {{ background: {C['surface3']}; border-color: {C['border_hi']}; }}
 QPushButton:pressed {{ background: {C['border']}; }}
 QPushButton:disabled {{ color: {C['muted']}; }}
@@ -178,7 +190,7 @@ QPushButton[variant="chip"]:checked {{ background: rgba(124,92,255,0.18); border
 #Icon {{ font-family: '{icon_font()}'; }}
 
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{ background: {C['surface2']}; border: 1px solid {C['border']};
-              border-radius: 9px; padding: 0 10px; min-height: 34px; selection-background-color: {C['accent']}; }}
+              border-radius: 9px; padding: 0 10px; min-height: {mh}px; selection-background-color: {C['accent']}; }}
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{ border-color: {C['accent']}; }}
 QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 0; border: none; }}
 QComboBox::drop-down {{ border: none; width: 26px; }}

@@ -1,21 +1,24 @@
 """The five pages of the app plus the instance card."""
 from __future__ import annotations
 
+import json
 import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIntValidator
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox,
-                               QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
+                               QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout,
+                               QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
                                QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
                                QVBoxLayout, QWidget)
 
 from .. import win32 as w
 from ..accounts import browser_choices
 from ..antiafk import ACTIONS
-from ..extras import SETTINGS_FILE, display_spec, hotkey_defs, set_fps_cap
+from ..extras import (FASTFLAG_ALLOWLIST, FPS_CAP_FLAG, SETTINGS_FILE, apply_fastflags,
+                      display_spec, hotkey_defs, is_allowlisted)
 from ..instances import RobloxInstance
 from .theme import (AVATAR_COLORS, C, EDITABLE_COLORS, I, LEVEL_COLORS, STATE_COLORS,
                     apply_overrides, icon_font, reset_colors, stylesheet)
@@ -24,6 +27,23 @@ from .widgets import (Avatar, Card, CountdownRing, FlowGrid, HotkeyEdit, IconBut
 
 if TYPE_CHECKING:
     from .main_window import MainWindow
+
+
+# Roblox launch locales (robloxLocale / gameLocale)
+LOCALES = [
+    ("English (US)", "en_us"), ("English (UK)", "en_gb"), ("Español", "es_es"),
+    ("Português (BR)", "pt_br"), ("Français", "fr_fr"), ("Deutsch", "de_de"),
+    ("Italiano", "it_it"), ("Polski", "pl_pl"), ("Türkçe", "tr_tr"),
+    ("Русский", "ru_ru"), ("日本語", "ja_jp"), ("한국어", "ko_kr"),
+    ("中文 (简体)", "zh_cn"), ("中文 (繁體)", "zh_tw"), ("ภาษาไทย", "th_th"),
+    ("Tiếng Việt", "vi_vn"), ("Bahasa Indonesia", "id_id"),
+]
+
+# Preferred server regions for Smart join (label, code used only by Orbit's picker)
+SERVER_REGIONS = [
+    ("Auto (best ping)", "auto"), ("North America", "na"), ("South America", "sa"),
+    ("Europe", "eu"), ("Asia", "as"), ("Oceania", "oc"),
+]
 
 
 # --------------------------------------------------------------------------- helpers
@@ -768,9 +788,9 @@ class PerformancePage(QWidget):
 
         # fps cap
         fc = Card(padding=22, spacing=12)
-        fc.lay.addWidget(card_header(I["speed"], "FPS cap", "Writes DFIntTaskSchedulerTargetFps to ClientAppSettings."
-                                     " Takes effect when a client starts. Roblox may ignore it in newer builds.",
-                                     C["warn"]))
+        fc.lay.addWidget(card_header(I["speed"], "FPS cap", "Sets DFIntTaskSchedulerTargetFps. This flag is NOT on "
+                                     "Roblox's FastFlag allowlist, so a vanilla client ignores it — it only takes "
+                                     "effect through a Bloxstrap / Fishstrap FPS unlocker.", C["warn"]))
         fr = QHBoxLayout()
         self.fps = QSpinBox()
         self.fps.setRange(1, 999)
@@ -816,15 +836,18 @@ class PerformancePage(QWidget):
 
     def _fps_apply(self):
         self.app.settings.fps_cap = self.fps.value()
+        self.app.settings.fastflags[FPS_CAP_FLAG] = self.fps.value()
         self.app.save_settings()
-        n, msg = set_fps_cap(self.fps.value())
+        n, msg = apply_fastflags(self.app.settings.fastflags)
         self.app.log("success" if n else "warn", msg)
         self.app.toast(msg, "success" if n else "warn")
 
     def _fps_remove(self):
-        n, msg = set_fps_cap(None)
-        self.app.toast(msg, "info")
-        self.app.log("info", msg)
+        self.app.settings.fastflags.pop(FPS_CAP_FLAG, None)
+        self.app.save_settings()
+        n, msg = apply_fastflags(self.app.settings.fastflags)
+        self.app.toast("FPS cap removed" if n else msg, "info")
+        self.app.log("info", "FPS cap removed" if n else msg)
 
     def sync_toggles(self):
         insts = self.app.manager.all()
@@ -890,6 +913,60 @@ class ActivityPage(QWidget):
 
 
 # =========================================================================== settings page
+class FastFlagEditorDialog(QDialog):
+    """Raw JSON editor for the whole FastFlag set. Shows, live, which keys Roblox
+    will actually honour (allowlisted) versus which it ignores — but never blocks
+    off-list flags, since setting them carries no penalty."""
+
+    def __init__(self, parent, flags: dict):
+        super().__init__(parent)
+        self.setWindowTitle("Raw FastFlags")
+        self.setMinimumSize(460, 440)
+        v = QVBoxLayout(self)
+        v.addWidget(label("Edit the client FastFlags as JSON. Values are strings, e.g. \"True\" or \"60\".",
+                          "SectionHint", wrap=True))
+        self.edit = QPlainTextEdit()
+        self.edit.setPlainText(json.dumps(flags, indent=2))
+        self.edit.textChanged.connect(self._check)
+        v.addWidget(self.edit, 1)
+        self.status = label("", "SectionHint", wrap=True)
+        v.addWidget(self.status)
+        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self._try_accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self._parsed: dict | None = flags
+        self._check()
+
+    def _check(self):
+        try:
+            data = json.loads(self.edit.toPlainText() or "{}")
+            if not isinstance(data, dict):
+                raise ValueError("must be a JSON object")
+            self._parsed = {str(k): v for k, v in data.items()}
+        except Exception as e:
+            self._parsed = None
+            self.status.setText(f"⚠ Invalid JSON: {e}")
+            self.status.setStyleSheet(f"color: {C['danger']};")
+            return
+        ignored = [k for k in self._parsed if not is_allowlisted(k)]
+        if ignored:
+            self.status.setText("Ignored by the client (not on Roblox's allowlist): " + ", ".join(ignored))
+            self.status.setStyleSheet(f"color: {C['warn']};")
+        else:
+            self.status.setText("✓ All flags are on Roblox's allowlist and will take effect.")
+            self.status.setStyleSheet(f"color: {C['success']};")
+
+    def _try_accept(self):
+        self._check()
+        if self._parsed is None:
+            return
+        self.accept()
+
+    def result_flags(self) -> dict | None:
+        return self._parsed
+
+
 class SettingsPage(QWidget):
     def __init__(self, app: "MainWindow"):
         super().__init__()
@@ -945,7 +1022,22 @@ class SettingsPage(QWidget):
         self.refresh_h.setValue(s.refresh_interval_hours); self.refresh_h.setFixedWidth(90)
         self.refresh_h.valueChanged.connect(self._set_refresh_interval)
         gc.lay.addWidget(setting_row("Refresh interval", "How often to auto-refresh, when enabled.", self.refresh_h))
+        self.locale = QComboBox()
+        for lbl, code in LOCALES:
+            self.locale.addItem(lbl, code)
+        li = next((i for i, (_l, c) in enumerate(LOCALES) if c == getattr(s, "locale", "en_us")), 0)
+        self.locale.setCurrentIndex(li); self.locale.setFixedWidth(200)
+        self.locale.currentIndexChanged.connect(lambda i: self._save("locale", self.locale.itemData(i)))
+        gc.lay.addWidget(setting_row("Launch language", "Language Orbit asks Roblox to start the client in.", self.locale))
+        tcompact = Toggle(getattr(s, "compact", False))
+        tcompact.toggled.connect(lambda v: (self._save("compact", v), self.app.toast("Restart Orbit to apply density", "info")))
+        gc.lay.addWidget(setting_row("Compact mode", "Denser spacing (applies on restart).", tcompact))
+        tstart = Toggle(getattr(s, "start_with_windows", False))
+        tstart.toggled.connect(self._set_start_with_windows)
+        gc.lay.addWidget(setting_row("Start with Windows", "Launch Orbit automatically when you sign in.", tstart))
         lay.addWidget(gc)
+
+        self._build_engine_card(lay, s)
 
         # appearance / color editor -----------------------------------------
         apc = Card(padding=22, spacing=10)
@@ -965,8 +1057,20 @@ class SettingsPage(QWidget):
             r, c = divmod(i2, 2)
             cgrid.addWidget(cwk, r, c)
         gwk = QWidget(); gwk.setLayout(cgrid); apc.lay.addWidget(gwk)
+        apc.lay.addWidget(hline())
+        self.theme_presets = QComboBox(); self.theme_presets.setMinimumWidth(170)
+        self._reload_theme_presets()
+        trow = QHBoxLayout(); trow.setSpacing(8); trow.addWidget(self.theme_presets, 1)
+        for lbl, gl, fn in [("Load", I["download"], self._theme_load), ("Save as…", I["save"], self._theme_save),
+                            ("Delete", I["delete"], self._theme_delete)]:
+            b = button(lbl, "ghost" if lbl == "Delete" else None, gl); b.clicked.connect(fn); trow.addWidget(b)
+        twk = QWidget(); twk.setLayout(trow); trow.setContentsMargins(0, 0, 0, 0)
+        apc.lay.addWidget(setting_row("Theme presets", "Save your palette as a named theme and switch between them.", twk))
+        rrc = QHBoxLayout(); rrc.addStretch(1)
+        expb = button("Export…", "ghost", I["upload"]); expb.clicked.connect(self._theme_export)
+        impb = button("Import…", "ghost", I["download"]); impb.clicked.connect(self._theme_import)
         resetc = button("Reset colors", "ghost", I["undo"]); resetc.clicked.connect(self._reset_colors)
-        rrc = QHBoxLayout(); rrc.addStretch(1); rrc.addWidget(resetc); apc.lay.addLayout(rrc)
+        rrc.addWidget(expb); rrc.addWidget(impb); rrc.addWidget(resetc); apc.lay.addLayout(rrc)
         lay.addWidget(apc)
 
         hc = Card(padding=22, spacing=10)
@@ -992,7 +1096,7 @@ class SettingsPage(QWidget):
         lay.addWidget(hc)
 
         ac = Card(padding=22, spacing=8)
-        ac.lay.addWidget(card_header(I["info"], "About Orbit", "Roblox instance manager · v1.3.1", C["info"]))
+        ac.lay.addWidget(card_header(I["info"], "About Orbit", "Roblox instance manager · v1.4.0", C["info"]))
         p = label(f"Settings file: {SETTINGS_FILE}", "SectionHint", wrap=True)
         p.setTextInteractionFlags(Qt.TextSelectableByMouse)
         ac.lay.addWidget(p)
@@ -1007,6 +1111,271 @@ class SettingsPage(QWidget):
         self.app.save_settings()
         if getattr(self.app.settings, "auto_refresh_cookies", False):
             self.app.set_auto_refresh(True)  # restart the timer with the new interval
+
+    def _set_start_with_windows(self, on: bool):
+        self._save("start_with_windows", bool(on))
+        try:
+            import sys
+            import winreg
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                 r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE)
+            if on:
+                winreg.SetValueEx(key, "Orbit", 0, winreg.REG_SZ, f'"{sys.executable}"')
+            else:
+                try:
+                    winreg.DeleteValue(key, "Orbit")
+                except FileNotFoundError:
+                    pass
+            winreg.CloseKey(key)
+            self.app.toast("Start with Windows " + ("enabled" if on else "disabled"), "success")
+        except Exception as e:
+            self.app.toast(f"Couldn't update startup entry: {e}", "warn")
+
+    # ---- engine settings / FastFlags ------------------------------------
+    @property
+    def _ff(self) -> dict:
+        return self.app.settings.fastflags
+
+    def _ff_bool(self, key: str) -> bool:
+        return str(self._ff.get(key, "")).lower() in ("true", "1")
+
+    def _ff_int(self, key: str, default: int) -> int:
+        try:
+            return int(self._ff.get(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    def _build_engine_card(self, lay, s):
+        self._engine_loading = True
+        ec = Card(padding=22, spacing=10)
+        ec.lay.addWidget(card_header(I["speed"], "Engine settings & FastFlags",
+                                     "Tweak the Roblox client's graphics. Orbit writes these to "
+                                     "ClientAppSettings.json and they apply on the next launch. Only flags on "
+                                     "Roblox's official allowlist actually take effect — the rest are ignored by "
+                                     "the client (there's no penalty for setting them).", C["accent2"]))
+
+        self.gfx_api = QComboBox(); self.gfx_api.setFixedWidth(170)
+        for lbl, keys in [("Automatic", ()), ("Direct3D 11", ("FFlagDebugGraphicsPreferD3D11",)),
+                          ("Vulkan", ("FFlagDebugGraphicsPreferVulkan",)),
+                          ("OpenGL", ("FFlagDebugGraphicsPreferOpenGL",))]:
+            self.gfx_api.addItem(lbl, keys)
+        cur = next((i for i in range(self.gfx_api.count())
+                    for k in (self.gfx_api.itemData(i) or ()) if self._ff_bool(k)), 0)
+        self.gfx_api.setCurrentIndex(cur)
+        self.gfx_api.currentIndexChanged.connect(self._ff_gfx_api)
+        ec.lay.addWidget(setting_row("Graphics API", "Rendering backend. Vulkan/D3D11 can boost FPS on some GPUs.",
+                                     self.gfx_api))
+
+        self.tex_q = QComboBox(); self.tex_q.setFixedWidth(170)
+        for lbl, lvl in [("Automatic", None), ("Lowest (0)", 0), ("Low (1)", 1), ("High (2)", 2), ("Max (3)", 3)]:
+            self.tex_q.addItem(lbl, lvl)
+        if self._ff_bool("DFFlagTextureQualityOverrideEnabled"):
+            self.tex_q.setCurrentIndex(self._ff_int("DFIntTextureQualityOverride", 0) + 1)
+        self.tex_q.currentIndexChanged.connect(self._ff_tex_q)
+        ec.lay.addWidget(setting_row("Texture quality", "Force a texture detail level.", self.tex_q))
+
+        self.msaa = QComboBox(); self.msaa.setFixedWidth(170)
+        for lbl, n in [("Automatic", None), ("Off (1×)", 1), ("2×", 2), ("4×", 4), ("8×", 8)]:
+            self.msaa.addItem(lbl, n)
+        mv = self._ff.get("FIntDebugForceMSAASamples")
+        if mv is not None:
+            idx = next((i for i in range(self.msaa.count()) if self.msaa.itemData(i) == self._ff_int("FIntDebugForceMSAASamples", 1)), 0)
+            self.msaa.setCurrentIndex(idx)
+        self.msaa.currentIndexChanged.connect(self._ff_msaa)
+        ec.lay.addWidget(setting_row("Anti-aliasing (MSAA)", "Force a multisampling level.", self.msaa))
+
+        self.rquality = QSpinBox(); self.rquality.setRange(0, 21); self.rquality.setFixedWidth(170)
+        self.rquality.setSpecialValueText("Automatic")
+        self.rquality.setValue(self._ff_int("DFIntDebugFRMQualityLevelOverride", 0))
+        self.rquality.valueChanged.connect(self._ff_rquality)
+        ec.lay.addWidget(setting_row("Render quality level", "Overall graphics level 1–21 (0 = automatic). Lower = "
+                                     "faster.", self.rquality))
+
+        self.grass = QSpinBox(); self.grass.setRange(-1, 10000); self.grass.setFixedWidth(170)
+        self.grass.setSpecialValueText("Automatic"); self.grass.setSuffix(" studs")
+        self.grass.setValue(self._ff_int("FIntFRMMaxGrassDistance", -1))
+        self.grass.valueChanged.connect(self._ff_grass)
+        ec.lay.addWidget(setting_row("Max grass distance", "0 removes grass entirely; -1 (Automatic) leaves it to "
+                                     "Roblox.", self.grass))
+
+        self.t_voxel = Toggle(self._ff_bool("DFFlagDebugPauseVoxelizer"))
+        self.t_voxel.toggled.connect(lambda v: self._ff_toggle("DFFlagDebugPauseVoxelizer", v))
+        ec.lay.addWidget(setting_row("Freeze voxel shadows", "Pauses the voxel shadow baker — cheaper, flatter "
+                                     "shadows.", self.t_voxel))
+        self.t_sky = Toggle(self._ff_bool("FFlagDebugSkyGray"))
+        self.t_sky.toggled.connect(lambda v: self._ff_toggle("FFlagDebugSkyGray", v))
+        ec.lay.addWidget(setting_row("Flat gray sky", "Replaces the skybox with plain gray.", self.t_sky))
+        self.t_dpi = Toggle(self._ff_bool("DFFlagDisableDPIScale"))
+        self.t_dpi.toggled.connect(lambda v: self._ff_toggle("DFFlagDisableDPIScale", v))
+        ec.lay.addWidget(setting_row("Disable DPI scaling", "Render at native resolution on high-DPI displays.", self.t_dpi))
+        self.t_altenter = Toggle(self._ff_bool("FFlagHandleAltEnterFullscreenManually"))
+        self.t_altenter.toggled.connect(lambda v: self._ff_toggle("FFlagHandleAltEnterFullscreenManually", v))
+        ec.lay.addWidget(setting_row("Manual Alt+Enter fullscreen", "Handle the fullscreen toggle manually (fixes "
+                                     "some multi-monitor setups).", self.t_altenter))
+
+        ec.lay.addWidget(hline())
+        # profiles
+        self.ff_profiles = QComboBox(); self.ff_profiles.setMinimumWidth(170)
+        self._reload_profiles()
+        prow = QHBoxLayout(); prow.setSpacing(8)
+        prow.addWidget(self.ff_profiles, 1)
+        bload = button("Load", None, I["download"]); bload.clicked.connect(self._ff_load_profile)
+        bsave = button("Save as…", None, I["save"]); bsave.clicked.connect(self._ff_save_profile)
+        bdel = button("Delete", "ghost", I["delete"]); bdel.clicked.connect(self._ff_delete_profile)
+        for b in (bload, bsave, bdel):
+            prow.addWidget(b)
+        pwk = QWidget(); pwk.setLayout(prow); prow.setContentsMargins(0, 0, 0, 0)
+        ec.lay.addWidget(setting_row("Flag profiles", "Save the current flags as a named preset and switch between "
+                                     "them.", pwk))
+
+        brow = QHBoxLayout(); brow.setSpacing(8); brow.addStretch(1)
+        braw = button("Advanced: raw editor…", "ghost", I["edit"]); braw.clicked.connect(self._ff_raw_editor)
+        bapply = button("Apply to Roblox", "primary", I["check"]); bapply.clicked.connect(self._engine_apply)
+        brow.addWidget(braw); brow.addWidget(bapply)
+        ec.lay.addLayout(brow)
+        lay.addWidget(ec)
+        self._engine_loading = False
+
+    # --- engine control handlers (no file write; Apply does that) ---
+    def _ff_gfx_api(self, _i):
+        if self._engine_loading:
+            return
+        for k in ("FFlagDebugGraphicsPreferD3D11", "FFlagDebugGraphicsPreferVulkan", "FFlagDebugGraphicsPreferOpenGL"):
+            self._ff.pop(k, None)
+        for k in (self.gfx_api.currentData() or ()):
+            self._ff[k] = "True"
+        self.app.save_settings()
+
+    def _ff_tex_q(self, _i):
+        if self._engine_loading:
+            return
+        lvl = self.tex_q.currentData()
+        if lvl is None:
+            self._ff.pop("DFFlagTextureQualityOverrideEnabled", None)
+            self._ff.pop("DFIntTextureQualityOverride", None)
+        else:
+            self._ff["DFFlagTextureQualityOverrideEnabled"] = "True"
+            self._ff["DFIntTextureQualityOverride"] = str(lvl)
+        self.app.save_settings()
+
+    def _ff_msaa(self, _i):
+        if self._engine_loading:
+            return
+        n = self.msaa.currentData()
+        if n is None:
+            self._ff.pop("FIntDebugForceMSAASamples", None)
+        else:
+            self._ff["FIntDebugForceMSAASamples"] = str(n)
+        self.app.save_settings()
+
+    def _ff_rquality(self, v):
+        if self._engine_loading:
+            return
+        if v <= 0:
+            self._ff.pop("DFIntDebugFRMQualityLevelOverride", None)
+        else:
+            self._ff["DFIntDebugFRMQualityLevelOverride"] = str(v)
+        self.app.save_settings()
+
+    def _ff_grass(self, v):
+        if self._engine_loading:
+            return
+        if v < 0:
+            self._ff.pop("FIntFRMMaxGrassDistance", None)
+            self._ff.pop("FIntFRMMinGrassDistance", None)
+        else:
+            self._ff["FIntFRMMaxGrassDistance"] = str(v)
+            self._ff["FIntFRMMinGrassDistance"] = str(min(v, self._ff_int("FIntFRMMinGrassDistance", 0)))
+        self.app.save_settings()
+
+    def _ff_toggle(self, key: str, on: bool):
+        if self._engine_loading:
+            return
+        if on:
+            self._ff[key] = "True"
+        else:
+            self._ff.pop(key, None)
+        self.app.save_settings()
+
+    def _engine_apply(self):
+        n, msg = apply_fastflags(self._ff)
+        self.app.log("success" if n else "warn", msg)
+        self.app.toast(msg, "success" if n else "warn")
+
+    def _engine_resync(self):
+        """Rebuild every control from the current flag dict (after loading a profile
+        or the raw editor)."""
+        self._engine_loading = True
+        cur = next((i for i in range(self.gfx_api.count())
+                    for k in (self.gfx_api.itemData(i) or ()) if self._ff_bool(k)), 0)
+        self.gfx_api.setCurrentIndex(cur)
+        self.tex_q.setCurrentIndex(self._ff_int("DFIntTextureQualityOverride", 0) + 1
+                                   if self._ff_bool("DFFlagTextureQualityOverrideEnabled") else 0)
+        midx = next((i for i in range(self.msaa.count())
+                     if self.msaa.itemData(i) == self._ff.get("FIntDebugForceMSAASamples")
+                     and self._ff.get("FIntDebugForceMSAASamples") is not None), 0)
+        if "FIntDebugForceMSAASamples" in self._ff:
+            midx = next((i for i in range(self.msaa.count())
+                         if self.msaa.itemData(i) == self._ff_int("FIntDebugForceMSAASamples", 1)), 0)
+        self.msaa.setCurrentIndex(midx)
+        self.rquality.setValue(self._ff_int("DFIntDebugFRMQualityLevelOverride", 0))
+        self.grass.setValue(self._ff_int("FIntFRMMaxGrassDistance", -1))
+        self.t_voxel.setChecked(self._ff_bool("DFFlagDebugPauseVoxelizer"))
+        self.t_sky.setChecked(self._ff_bool("FFlagDebugSkyGray"))
+        self.t_dpi.setChecked(self._ff_bool("DFFlagDisableDPIScale"))
+        self.t_altenter.setChecked(self._ff_bool("FFlagHandleAltEnterFullscreenManually"))
+        # keep the FPS spin (on the Performance page) consistent next time it opens
+        self._engine_loading = False
+
+    def _reload_profiles(self):
+        self.ff_profiles.blockSignals(True)
+        self.ff_profiles.clear()
+        names = sorted(self.app.settings.fastflag_profiles.keys())
+        if names:
+            self.ff_profiles.addItems(names)
+        else:
+            self.ff_profiles.addItem("— no saved profiles —")
+        self.ff_profiles.blockSignals(False)
+
+    def _ff_save_profile(self):
+        name, ok = QInputDialog.getText(self, "Save flag profile", "Profile name:")
+        name = (name or "").strip()
+        if not ok or not name:
+            return
+        self.app.settings.fastflag_profiles[name] = dict(self._ff)
+        self.app.save_settings()
+        self._reload_profiles()
+        self.ff_profiles.setCurrentText(name)
+        self.app.toast(f"Saved profile “{name}”", "success")
+
+    def _ff_load_profile(self):
+        name = self.ff_profiles.currentText()
+        prof = self.app.settings.fastflag_profiles.get(name)
+        if not prof:
+            self.app.toast("No profile selected", "warn")
+            return
+        self.app.settings.fastflags = dict(prof)
+        self.app.save_settings()
+        self._engine_resync()
+        self.app.toast(f"Loaded “{name}” — click Apply to Roblox to write it", "info")
+
+    def _ff_delete_profile(self):
+        name = self.ff_profiles.currentText()
+        if name in self.app.settings.fastflag_profiles:
+            del self.app.settings.fastflag_profiles[name]
+            self.app.save_settings()
+            self._reload_profiles()
+            self.app.toast(f"Deleted “{name}”", "info")
+
+    def _ff_raw_editor(self):
+        dlg = FastFlagEditorDialog(self, dict(self._ff))
+        if dlg.exec() == QDialog.Accepted:
+            new = dlg.result_flags()
+            if new is not None:
+                self.app.settings.fastflags = new
+                self.app.save_settings()
+                self._engine_resync()
+                self.app.toast("Flags updated — click Apply to Roblox to write them", "info")
 
     def _pick_color(self, key: str):
         col = QColorDialog.getColor(QColor(C.get(key, "#ffffff")), self, f"Pick the “{key}” color")
@@ -1036,6 +1405,78 @@ class SettingsPage(QWidget):
         if inst:
             inst.setStyleSheet(stylesheet())
         self.app.toast("Colors updated — restart Orbit to recolor everything", "info")
+
+    def _refresh_swatches(self):
+        for k, sw in self._swatches.items():
+            sw.setStyleSheet(f"background:{C[k]}; border:1px solid {C['border']}; border-radius:6px;")
+
+    def _apply_theme_colors(self, colors: dict):
+        self.app.settings.theme_colors = dict(colors)
+        self.app.save_settings()
+        reset_colors()
+        apply_overrides(colors)
+        self._refresh_swatches()
+        self._reapply_style()
+
+    def _reload_theme_presets(self):
+        self.theme_presets.blockSignals(True)
+        self.theme_presets.clear()
+        names = sorted(self.app.settings.theme_presets.keys())
+        self.theme_presets.addItems(names or ["— no saved themes —"])
+        self.theme_presets.blockSignals(False)
+
+    def _theme_save(self):
+        name, ok = QInputDialog.getText(self, "Save theme", "Theme name:")
+        name = (name or "").strip()
+        if not ok or not name:
+            return
+        self.app.settings.theme_presets[name] = dict(getattr(self.app.settings, "theme_colors", {}))
+        self.app.save_settings()
+        self._reload_theme_presets()
+        self.theme_presets.setCurrentText(name)
+        self.app.toast(f"Saved theme “{name}”", "success")
+
+    def _theme_load(self):
+        name = self.theme_presets.currentText()
+        colors = self.app.settings.theme_presets.get(name)
+        if colors is None:
+            self.app.toast("No theme selected", "warn")
+            return
+        self._apply_theme_colors(colors)
+
+    def _theme_delete(self):
+        name = self.theme_presets.currentText()
+        if name in self.app.settings.theme_presets:
+            del self.app.settings.theme_presets[name]
+            self.app.save_settings()
+            self._reload_theme_presets()
+            self.app.toast(f"Deleted “{name}”", "info")
+
+    def _theme_export(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Export theme", "orbit-theme.json", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(getattr(self.app.settings, "theme_colors", {}), f, indent=2)
+            self.app.toast("Theme exported", "success")
+        except OSError as e:
+            self.app.toast(f"Export failed: {e}", "error")
+
+    def _theme_import(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Import theme", "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                colors = json.load(f)
+            if not isinstance(colors, dict):
+                raise ValueError("not a theme file")
+            valid_keys = {k for _l, k in EDITABLE_COLORS}
+            colors = {k: v for k, v in colors.items() if k in valid_keys and isinstance(v, str)}
+            self._apply_theme_colors(colors)
+        except Exception as e:
+            self.app.toast(f"Import failed: {e}", "error")
 
     def _set_hotkey(self, action: str, spec: str):
         hk = dict(self.app.settings.hotkeys)

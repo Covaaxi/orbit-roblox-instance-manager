@@ -57,7 +57,9 @@ def main() -> int:
     # apply any saved custom colors before building the stylesheet / UI
     try:
         from orbit.extras import Settings
-        theme.apply_overrides(getattr(Settings.load(), "theme_colors", {}))
+        _s = Settings.load()
+        theme.apply_overrides(getattr(_s, "theme_colors", {}))
+        theme.set_compact(getattr(_s, "compact", False))
     except Exception:
         pass
     app.setStyleSheet(stylesheet())

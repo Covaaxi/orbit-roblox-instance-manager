@@ -236,8 +236,104 @@ class RobloxWeb:
             raise LoginError("Could not get an authentication ticket (cookie may be expired)")
         return ticket
 
+    # ---- server browsing / region ---------------------------------------
+    def list_servers(self, place_id: str, limit: int = 100, cookie: str = "") -> list[dict]:
+        """Public running servers for a place: [{id, playing, maxPlayers, fps, ping}].
+
+        `ping`/`fps` are server-reported averages (not *your* latency) and carry no
+        region — but they're enough to avoid full or struggling servers. Pages up to
+        `limit` entries. Returns [] on error."""
+        out: list[dict] = []
+        cursor = ""
+        base = f"https://games.roblox.com/v1/games/{place_id}/servers/Public?limit=100"
+        for _ in range(10):
+            url = base + (f"&cursor={urllib.parse.quote(cursor)}" if cursor else "")
+            status, _h, body = self._request("GET", url, cookie=cookie)
+            if status != 200:
+                break
+            try:
+                data = json.loads(body)
+            except Exception:
+                break
+            for s in data.get("data") or []:
+                out.append({"id": s.get("id"), "playing": s.get("playing") or 0,
+                            "maxPlayers": s.get("maxPlayers") or 0,
+                            "fps": s.get("fps") or 0.0, "ping": s.get("ping") or 0})
+                if len(out) >= limit:
+                    return out
+            cursor = data.get("nextPageCursor") or ""
+            if not cursor:
+                break
+        return out
+
+    def pick_server(self, place_id: str, cookie: str = "", prefer_empty: bool = True) -> str | None:
+        """A healthy, non-full server's jobId for the place, or None.
+
+        Drops full servers, prefers the lowest reported ping among those with a free
+        slot and a sane fps. `prefer_empty` favours lighter servers on ties."""
+        servers = self.list_servers(place_id, cookie=cookie)
+        usable = [s for s in servers if s["maxPlayers"] and s["playing"] < s["maxPlayers"]]
+        if not usable:
+            return None
+
+        def score(s):
+            headroom = s["maxPlayers"] - s["playing"]
+            fill = (s["playing"] / s["maxPlayers"]) if s["maxPlayers"] else 1.0
+            # low ping first, then (optionally) emptier, then more headroom
+            return (s["ping"] or 9999, fill if prefer_empty else -headroom, -headroom)
+
+        usable.sort(key=score)
+        return usable[0]["id"]
+
+    def pick_server_in_region(self, place_id: str, cookie: str, region: str,
+                              probe: int = 8, log=lambda *a: None) -> str | None:
+        """A non-full server's jobId whose datacenter is in `region` (na/sa/eu/as/oc),
+        or None. Geolocates up to `probe` candidate servers' IPs — gentle + slow, so
+        this is the experimental region path. Falls back to None (caller uses best
+        ping) when nothing matches."""
+        want = _REGION_TO_CONTINENTS.get(region)
+        if not want:
+            return None
+        servers = self.list_servers(place_id, cookie=cookie)
+        usable = [s for s in servers if s["maxPlayers"] and s["playing"] < s["maxPlayers"]]
+        usable.sort(key=lambda s: (s["ping"] or 9999, s["playing"]))
+        cands = usable[:probe]
+        ip_by_job = {}
+        for s in cands:
+            ip = self.resolve_server_ip(place_id, s["id"], cookie)
+            if ip:
+                ip_by_job[s["id"]] = ip
+            time.sleep(0.4)   # be gentle on the join endpoint
+        geo = geolocate_ips(list(ip_by_job.values()))
+        for s in cands:
+            ip = ip_by_job.get(s["id"])
+            if ip and geo.get(ip, "") in want:
+                log("info", f"Region match: server in {geo.get(ip)} ({ip})")
+                return s["id"]
+        return None
+
+    def resolve_server_ip(self, place_id: str, job_id: str, cookie: str) -> str | None:
+        """The datacenter IP of a specific server via the game-join negotiation, or
+        None. Used (sparingly) to geolocate a server for region preference. Requires
+        a valid cookie + CSRF. Call gently — this is the real join endpoint."""
+        csrf = self.csrf(cookie)
+        status, _h, body = self._request(
+            "POST", "https://gamejoin.roblox.com/v1/join-game-instance", cookie=cookie, csrf=csrf,
+            body={"placeId": int(place_id), "gameId": job_id, "gameJoinAttemptId": job_id},
+            extra={"Referer": "https://www.roblox.com/", "Origin": "https://www.roblox.com",
+                   "User-Agent": "Roblox/WinInet"})
+        if status != 200:
+            return None
+        try:
+            data = json.loads(body)
+        except Exception:
+            return None
+        ip = ((data.get("joinScript") or {}).get("Udmux") or {}).get("Address") \
+            or (data.get("joinScript") or {}).get("MachineAddress")
+        return ip or None
+
     def build_launch_uri(self, ticket: str, place_id: str = "", job_id: str = "",
-                         access_code: str = "", link_code: str = "") -> str:
+                         access_code: str = "", link_code: str = "", locale: str = "en_us") -> str:
         btid = random.randint(10_000_000, 1_000_000_000_000)
         base = "https://assetgame.roblox.com/game/PlaceLauncher.ashx"
         q = {"browserTrackerId": btid, "placeId": place_id, "isPlayTogetherGame": "false"}
@@ -260,16 +356,16 @@ class RobloxWeb:
             f"launchtime:{int(time.time() * 1000)}",
             f"placelauncherurl:{urllib.parse.quote(launcher, safe='')}",
             f"browsertrackerid:{btid}",
-            "robloxLocale:en_us",
-            "gameLocale:en_us",
+            f"robloxLocale:{locale or 'en_us'}",
+            f"gameLocale:{locale or 'en_us'}",
             "channel:",
         ]
         return "+".join(parts)
 
     def launch(self, account: Account, place_id: str = "", job_id: str = "",
-               access_code: str = "", link_code: str = "") -> None:
+               access_code: str = "", link_code: str = "", locale: str = "en_us") -> None:
         ticket = self.auth_ticket(account.cookie)
-        uri = self.build_launch_uri(ticket, place_id, job_id, access_code, link_code)
+        uri = self.build_launch_uri(ticket, place_id, job_id, access_code, link_code, locale=locale)
         account.last_used = time.time()
         if place_id:
             account.last_place_id = place_id
@@ -288,6 +384,32 @@ def _first_error(body: bytes) -> str:
         return errs[0].get("message", "") if errs else ""
     except Exception:
         return ""
+
+
+# Orbit region code -> ip-api continentCode(s)
+_REGION_TO_CONTINENTS = {
+    "na": {"NA"}, "sa": {"SA"}, "eu": {"EU"}, "as": {"AS"}, "oc": {"OC"}, "af": {"AF"},
+}
+
+
+def geolocate_ips(ips: list[str]) -> dict[str, str]:
+    """Map each IP to its continent code (NA/SA/EU/AS/OC/AF) via the free ip-api
+    batch endpoint. Best-effort — returns {} on any failure. Sends only server IPs,
+    never any user data."""
+    uniq = [i for i in dict.fromkeys(ips) if i][:100]
+    if not uniq:
+        return {}
+    try:
+        req = urllib.request.Request(
+            "http://ip-api.com/batch?fields=query,continentCode,status",
+            data=json.dumps(uniq).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "Orbit"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.loads(r.read())
+        return {d.get("query"): (d.get("continentCode") or "")
+                for d in data if isinstance(d, dict) and d.get("status") == "success"}
+    except Exception:
+        return {}
 
 
 # =========================================================================== store

@@ -17,7 +17,8 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBo
 
 from .. import accounts as A
 from ..accounts import Account
-from .pages import add_sticky_header, card_header, fmt_ago, page_header, scroll_page, setting_row
+from .pages import (SERVER_REGIONS, add_sticky_header, card_header, fmt_ago, page_header,
+                    scroll_page, setting_row)
 from .theme import AVATAR_COLORS, C, I, icon_font
 from .widgets import (Avatar, Card, FlowGrid, IconButton, Pill, StatCard, Toggle, button, hline,
                       icon_label, label)
@@ -259,6 +260,7 @@ class AccountCard(QFrame):
                         lambda: self._rejoin_private())
         m.addSeparator()
         m.addAction(icon(I["game"]), "Join by Place ID…", lambda: self._join("place"))
+        m.addAction(icon(I["globe"]), "Smart server (best / by region)…", lambda: self._join("smart"))
         m.addAction(icon(I["layers"]), "Join by Job ID…", lambda: self._join("job"))
         m.addAction(icon(I["link"]), "Join private server link…", lambda: self._join("private"))
         m.addSeparator()
@@ -290,6 +292,14 @@ class AccountCard(QFrame):
             uid = p["uid"]
             if uid:
                 self.app.follow_into(a, target_uid=uid, label=p.get("label", ""))
+        elif p["mode"] == "smart":
+            if p["place_id"]:
+                self.app.settings.server_region = p.get("region", "auto")
+                self.app.save_settings()
+                self.app.store.save()
+                self.app.smart_join(a, place_id=p["place_id"], region=p.get("region", "auto"))
+            else:
+                self.app.toast("Enter a Place ID for the smart server picker", "warn")
         elif p["mode"] == "private":
             a.last_link = p["raw"]
             self.app.store.save()
@@ -509,12 +519,13 @@ class JoinDialog(BaseDialog):
         self.acc = acc
         kind = kind or acc.last_join_kind or "place"
         self.r_place = QRadioButton("Place ID")
+        self.r_smart = QRadioButton("Smart server (best ping / by region)")
         self.r_job = QRadioButton("Place ID + Job ID (specific server)")
         self.r_priv = QRadioButton("Private server link")
         self.r_player = QRadioButton("Join a player by username")
         self.r_acct = QRadioButton("Follow one of my accounts (same server)")
-        self._radios = {"place": self.r_place, "job": self.r_job, "private": self.r_priv,
-                        "player": self.r_player, "account": self.r_acct}
+        self._radios = {"place": self.r_place, "smart": self.r_smart, "job": self.r_job,
+                        "private": self.r_priv, "player": self.r_player, "account": self.r_acct}
         self._radios.get(kind, self.r_place).setChecked(True)
         for r in self._radios.values():
             self.root.addWidget(r)
@@ -531,6 +542,15 @@ class JoinDialog(BaseDialog):
                 self.acct_combo.addItem(f"{a.title}  (@{a.username})", a.user_id)
 
         self.f_place = field2(self.root, "Place ID", self.place)
+        self.region = QComboBox()
+        for lbl, code in SERVER_REGIONS:
+            self.region.addItem(lbl, code)
+        pref = getattr(parent.app.settings, "server_region", "auto")
+        ri = next((i for i in range(self.region.count()) if self.region.itemData(i) == pref), 0)
+        self.region.setCurrentIndex(ri)
+        self.f_region = field2(self.root, "Preferred region", self.region,
+                               "Orbit picks a healthy, non-full server. “Auto” uses the lowest reported ping; a "
+                               "specific region geolocates servers (experimental, slower). Uses the Place ID above.")
         self.f_job = field2(self.root, "Job ID", self.job)
         self.f_link = field2(self.root, "Private server / share link", self.link)
         self.use_browser = Toggle(True)
@@ -546,7 +566,8 @@ class JoinDialog(BaseDialog):
 
     def _sync(self):
         m = self.mode()
-        self.f_place.setVisible(m in ("place", "job"))
+        self.f_place.setVisible(m in ("place", "job", "smart"))
+        self.f_region.setVisible(m == "smart")
         self.f_job.setVisible(m == "job")
         self.f_link.setVisible(m == "private")
         self.f_browser.setVisible(m == "private")
@@ -576,6 +597,8 @@ class JoinDialog(BaseDialog):
                     "label": self.acct_combo.currentText().split("  (")[0]}
         if m == "job":
             return {"mode": m, "place_id": self.place.text().strip(), "job_id": self.job.text().strip()}
+        if m == "smart":
+            return {"mode": m, "place_id": self.place.text().strip(), "region": self.region.currentData()}
         return {"mode": m, "place_id": self.place.text().strip()}
 
 

@@ -438,10 +438,11 @@ class MainWindow(QMainWindow):
 
     def launch_account(self, acc: Account, place_id="", job_id="", access_code="", link_code=""):
         self.toast(f"Launching {acc.title}…", "info")
+        locale = getattr(self.settings, "locale", "en_us")
 
         def work():
             try:
-                self.store.web.launch(acc, place_id, job_id, access_code, link_code)
+                self.store.web.launch(acc, place_id, job_id, access_code, link_code, locale=locale)
                 self.store.save()
                 self.bridge.toast.emit(f"Launched {acc.title}", "success")
                 self.bridge.log.emit("success", f"Launched {acc.title}"
@@ -449,6 +450,43 @@ class MainWindow(QMainWindow):
                 self.bridge.accounts.emit()
             except Exception as e:
                 self.bridge.log.emit("error", f"Launch failed for {acc.title}: {e}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def smart_join(self, acc: Account, place_id: str, region: str = "auto"):
+        """Pick a healthy, non-full server for `place_id` and launch `acc` into it.
+        region "auto" uses the lowest reported ping; a specific region geolocates
+        candidate servers (experimental, slower)."""
+        self.toast(f"Finding a {'good' if region == 'auto' else region.upper()} server…", "info")
+        locale = getattr(self.settings, "locale", "en_us")
+
+        def work():
+            try:
+                web = self.store.web
+                cookie = acc.cookie or next((a.cookie for a in self.store.all() if a.cookie and a.valid), "")
+                job = None
+                if region and region != "auto":
+                    if not cookie:
+                        self.bridge.toast.emit("Region picking needs a signed-in account — using best ping", "warn")
+                    else:
+                        job = web.pick_server_in_region(place_id, cookie, region,
+                                                        log=lambda lvl, m: self.bridge.log.emit(lvl, m))
+                        if not job:
+                            self.bridge.toast.emit(f"No free {region.upper()} server found — using best ping", "warn")
+                if not job:
+                    job = web.pick_server(place_id, cookie=cookie)
+                if not job:
+                    self.bridge.toast.emit("No joinable (non-full) servers found for that place", "warn")
+                    return
+                web.launch(acc, place_id=place_id, job_id=job, locale=locale)
+                self.store.save()
+                msg = f"Launched {acc.title} into a non-full server"
+                self.bridge.toast.emit(msg, "success")
+                self.bridge.log.emit("success", f"{msg} (place {place_id}, job {job})")
+                self.bridge.accounts.emit()
+            except Exception as e:
+                self.bridge.log.emit("error", f"Smart join failed for {acc.title}: {e}")
+                self.bridge.toast.emit(f"Couldn't smart-join: {e}", "error")
 
         threading.Thread(target=work, daemon=True).start()
 
