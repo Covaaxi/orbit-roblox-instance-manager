@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
 
+from orbit.ui import theme
 from orbit.ui.main_window import MainWindow
 from orbit.ui.theme import stylesheet, ui_font
 
@@ -53,6 +54,12 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
     app.setFont(QFont(ui_font(), 10))
+    # apply any saved custom colors before building the stylesheet / UI
+    try:
+        from orbit.extras import Settings
+        theme.apply_overrides(getattr(Settings.load(), "theme_colors", {}))
+    except Exception:
+        pass
     app.setStyleSheet(stylesheet())
     win = MainWindow()
     win.show()

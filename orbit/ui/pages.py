@@ -6,9 +6,9 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIntValidator
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
-                               QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox,
+                               QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar,
                                QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
                                QVBoxLayout, QWidget)
 
@@ -17,7 +17,8 @@ from ..accounts import browser_choices
 from ..antiafk import ACTIONS
 from ..extras import SETTINGS_FILE, display_spec, hotkey_defs, set_fps_cap
 from ..instances import RobloxInstance
-from .theme import AVATAR_COLORS, C, I, LEVEL_COLORS, STATE_COLORS, icon_font
+from .theme import (AVATAR_COLORS, C, EDITABLE_COLORS, I, LEVEL_COLORS, STATE_COLORS,
+                    apply_overrides, icon_font, reset_colors, stylesheet)
 from .widgets import (Avatar, Card, CountdownRing, FlowGrid, HotkeyEdit, IconButton, Pill, Radar,
                       StatCard, Toggle, button, hline, icon_label, label)
 
@@ -67,6 +68,19 @@ def page_header(title: str, subtitle: str, right: QWidget | None = None) -> QWid
     if right:
         lay.addWidget(right, 0, Qt.AlignBottom)
     return wdg
+
+
+def add_sticky_header(outer: QVBoxLayout, header: QWidget) -> None:
+    """Pin a page header above the scrolling content as a sticky bar, so it stays
+    in place while the list scrolls. The bar carries an opaque background + bottom
+    border (#StickyHeader QSS) so content scrolls cleanly underneath it."""
+    bar = QWidget()
+    bar.setObjectName("StickyHeader")
+    bl = QVBoxLayout(bar)
+    bl.setContentsMargins(32, 20, 32, 14)
+    bl.setSpacing(0)
+    bl.addWidget(header)
+    outer.insertWidget(0, bar)
 
 
 def scroll_page() -> tuple[QScrollArea, QVBoxLayout]:
@@ -312,7 +326,7 @@ class InstancesPage(QWidget):
 
         scan = button("Rescan", "ghost", I["refresh"], "Look for Roblox clients now")
         scan.clicked.connect(app.rescan)
-        lay.addWidget(page_header("Instances", "Every Roblox client on this PC, found automatically.", scan))
+        add_sticky_header(outer, page_header("Instances", "Every Roblox client on this PC, found automatically.", scan))
 
         # stats ------------------------------------------------------------
         stats = QHBoxLayout()
@@ -340,8 +354,22 @@ class InstancesPage(QWidget):
             ("Cascade", I["cascade"], "cascade", "Stack every instance at 800×600"),
         ]:
             b = button(text, None, glyph, tip)
-            b.clicked.connect(lambda _=False, k=key: app.act(k))
+            if key == "tile":
+                b.clicked.connect(self._tile)
+            else:
+                b.clicked.connect(lambda _=False, k=key: app.act(k))
             r1.addWidget(b)
+            if key == "tile":
+                self.tile_size = QComboBox()
+                self.tile_size.addItems(["Auto-fit", "640×480", "800×600", "1024×576",
+                                         "1280×720", "1600×900", "1920×1080"])
+                self.tile_size.setToolTip("Tile size — “Auto-fit” fills the screen; a fixed size "
+                                          "makes every tile exactly that resolution.")
+                cur = getattr(app.settings, "tile_mode", "Auto-fit")
+                items = [self.tile_size.itemText(j) for j in range(self.tile_size.count())]
+                self.tile_size.setCurrentText(cur if cur in items else "Auto-fit")
+                self.tile_size.currentTextChanged.connect(self._tile_mode_changed)
+                r1.addWidget(self.tile_size)
         bulk.lay.addLayout(r1)
         bulk.lay.addWidget(hline())
 
@@ -403,6 +431,22 @@ class InstancesPage(QWidget):
         self.res_w.setText(a)
         self.res_h.setText(b)
         self.presets.setCurrentIndex(0)
+
+    def _tile_mode_changed(self, text: str):
+        self.app.settings.tile_mode = text
+        self.app.save_settings()
+
+    def _tile(self):
+        mode = self.tile_size.currentText()
+        if mode == "Auto-fit":
+            self.app.act("tile")
+            return
+        try:
+            wd, ht = (int(x) for x in mode.replace(" ", "").split("×"))
+        except ValueError:
+            self.app.act("tile")
+            return
+        self.app.act("tile", None, wd, ht)
 
     def _apply_res(self):
         try:
@@ -891,7 +935,39 @@ class SettingsPage(QWidget):
             "External browser",
             "Used for “Open in browser” and browser login. Auto-detect picks the first installed. "
             "Supports Chrome, Edge, Brave, Vivaldi, Opera and Chromium.", self.browser_combo))
+        t_refresh = Toggle(s.auto_refresh_cookies)
+        t_refresh.toggled.connect(app.set_auto_refresh)
+        gc.lay.addWidget(setting_row("Auto-refresh cookies", "Periodically rotate account cookies (no re-login) so "
+                                     "sessions stay alive. Keeps valid cookies fresh; can't revive expired ones.",
+                                     t_refresh))
+        self.refresh_h = QDoubleSpinBox()
+        self.refresh_h.setRange(1, 168); self.refresh_h.setSuffix(" h")
+        self.refresh_h.setValue(s.refresh_interval_hours); self.refresh_h.setFixedWidth(90)
+        self.refresh_h.valueChanged.connect(self._set_refresh_interval)
+        gc.lay.addWidget(setting_row("Refresh interval", "How often to auto-refresh, when enabled.", self.refresh_h))
         lay.addWidget(gc)
+
+        # appearance / color editor -----------------------------------------
+        apc = Card(padding=22, spacing=10)
+        apc.lay.addWidget(card_header(I["settings"], "Appearance",
+                                      "Customize interface colors. Accent updates live; restart to recolor everything.",
+                                      C["accent2"]))
+        self._swatches: dict[str, QPushButton] = {}
+        cgrid = QGridLayout(); cgrid.setHorizontalSpacing(14); cgrid.setVerticalSpacing(8)
+        for i2, (lbl, key) in enumerate(EDITABLE_COLORS):
+            sw = QPushButton(); sw.setFixedSize(42, 24); sw.setCursor(Qt.PointingHandCursor)
+            sw.setStyleSheet(f"background:{C[key]}; border:1px solid {C['border']}; border-radius:6px;")
+            sw.clicked.connect(lambda _=False, k=key: self._pick_color(k))
+            self._swatches[key] = sw
+            cell = QHBoxLayout(); cell.setSpacing(8)
+            cell.addWidget(sw); cell.addWidget(label(lbl, "SectionHint")); cell.addStretch(1)
+            cwk = QWidget(); cwk.setLayout(cell)
+            r, c = divmod(i2, 2)
+            cgrid.addWidget(cwk, r, c)
+        gwk = QWidget(); gwk.setLayout(cgrid); apc.lay.addWidget(gwk)
+        resetc = button("Reset colors", "ghost", I["undo"]); resetc.clicked.connect(self._reset_colors)
+        rrc = QHBoxLayout(); rrc.addStretch(1); rrc.addWidget(resetc); apc.lay.addLayout(rrc)
+        lay.addWidget(apc)
 
         hc = Card(padding=22, spacing=10)
         hc.lay.addWidget(card_header(I["keyboard"], "Global hotkeys", "Work even while Roblox is focused.",
@@ -916,7 +992,7 @@ class SettingsPage(QWidget):
         lay.addWidget(hc)
 
         ac = Card(padding=22, spacing=8)
-        ac.lay.addWidget(card_header(I["info"], "About Orbit", "Roblox instance manager · v1.2.0", C["info"]))
+        ac.lay.addWidget(card_header(I["info"], "About Orbit", "Roblox instance manager · v1.3.0", C["info"]))
         p = label(f"Settings file: {SETTINGS_FILE}", "SectionHint", wrap=True)
         p.setTextInteractionFlags(Qt.TextSelectableByMouse)
         ac.lay.addWidget(p)
@@ -925,6 +1001,41 @@ class SettingsPage(QWidget):
                                "SectionHint", wrap=True))
         lay.addWidget(ac)
         lay.addStretch(1)
+
+    def _set_refresh_interval(self, v):
+        self.app.settings.refresh_interval_hours = float(v)
+        self.app.save_settings()
+        if getattr(self.app.settings, "auto_refresh_cookies", False):
+            self.app.set_auto_refresh(True)  # restart the timer with the new interval
+
+    def _pick_color(self, key: str):
+        col = QColorDialog.getColor(QColor(C.get(key, "#ffffff")), self, f"Pick the “{key}” color")
+        if not col.isValid():
+            return
+        hexv = col.name()
+        tc = dict(getattr(self.app.settings, "theme_colors", {}))
+        tc[key] = hexv
+        self.app.settings.theme_colors = tc
+        self.app.save_settings()
+        C[key] = hexv
+        apply_overrides(tc)
+        self._swatches[key].setStyleSheet(f"background:{hexv}; border:1px solid {C['border']}; border-radius:6px;")
+        self._reapply_style()
+
+    def _reset_colors(self):
+        self.app.settings.theme_colors = {}
+        self.app.save_settings()
+        reset_colors()
+        for k, sw in self._swatches.items():
+            sw.setStyleSheet(f"background:{C[k]}; border:1px solid {C['border']}; border-radius:6px;")
+        self._reapply_style()
+
+    def _reapply_style(self):
+        from PySide6.QtWidgets import QApplication
+        inst = QApplication.instance()
+        if inst:
+            inst.setStyleSheet(stylesheet())
+        self.app.toast("Colors updated — restart Orbit to recolor everything", "info")
 
     def _set_hotkey(self, action: str, spec: str):
         hk = dict(self.app.settings.hotkeys)

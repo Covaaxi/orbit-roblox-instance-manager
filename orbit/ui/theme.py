@@ -35,6 +35,36 @@ STATE_COLORS = {
 }
 AVATAR_COLORS = ["#7C5CFF", "#22D3EE", "#F472B6", "#34D399", "#FBBF24", "#60A5FA", "#FB7185", "#A78BFA"]
 
+# Snapshot of the stock palette so the UI color editor can reset. Colors the
+# editor exposes (label, key) — a curated subset that drives most of the look.
+DEFAULTS = dict(C)
+EDITABLE_COLORS = [
+    ("Accent", "accent"), ("Accent (hover)", "accent_hi"), ("Accent 2", "accent2"),
+    ("Background", "bg"), ("Sidebar", "sidebar"), ("Surface", "surface"),
+    ("Text", "text"), ("Muted text", "muted"),
+    ("Success", "success"), ("Warning", "warn"), ("Danger", "danger"), ("Info", "info"),
+]
+
+
+def _recompute_derived() -> None:
+    LEVEL_COLORS.update({"info": C["info"], "success": C["success"], "warn": C["warn"], "error": C["danger"]})
+    STATE_COLORS.update({"Visible": C["success"], "Maximized": C["accent2"], "Minimized": C["warn"],
+                         "Hidden": C["muted"], "1×1": C["accent"], "Disconnected": C["danger"]})
+
+
+def apply_overrides(overrides: dict) -> None:
+    """Merge saved custom colors into the live palette (mutates C in place so every
+    `C[...]` reader sees them). Call before building the UI for a full apply."""
+    for k, v in (overrides or {}).items():
+        if k in C and isinstance(v, str) and v.strip():
+            C[k] = v.strip()
+    _recompute_derived()
+
+
+def reset_colors() -> None:
+    C.update(DEFAULTS)
+    _recompute_derived()
+
 
 def qc(name: str, alpha: int | None = None) -> QColor:
     c = QColor(C.get(name, name))
@@ -96,6 +126,7 @@ def stylesheet() -> str:
     return f"""
 * {{ font-family: '{f}'; color: {C['text']}; font-size: 13px; }}
 QMainWindow, #Root {{ background: {C['bg']}; }}
+#StickyHeader {{ background: {C['bg']}; border-bottom: 1px solid {C['border']}; }}
 QToolTip {{ background: {C['surface3']}; color: {C['text']}; border: 1px solid {C['border_hi']};
            padding: 6px 8px; border-radius: 6px; }}
 

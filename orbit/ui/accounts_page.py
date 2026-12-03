@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBo
 
 from .. import accounts as A
 from ..accounts import Account
-from .pages import card_header, fmt_ago, page_header, scroll_page, setting_row
+from .pages import add_sticky_header, card_header, fmt_ago, page_header, scroll_page, setting_row
 from .theme import AVATAR_COLORS, C, I, icon_font
 from .widgets import (Avatar, Card, FlowGrid, IconButton, Pill, StatCard, Toggle, button, hline,
                       icon_label, label)
@@ -328,6 +328,8 @@ class AccountCard(QFrame):
         m.addAction("Copy cookie", lambda: (A._copy_clipboard(self.acc.cookie),
                                             self.app.toast("Cookie copied to clipboard", "info")))
         m.addAction("Re-check cookie", self._validate)
+        m.addAction(icon(I["refresh"]), "Refresh cookie (no re-login)",
+                    lambda: self.app.refresh_account_async(self.acc))
         m.addAction("Rejoin most recent", lambda: self.app.launch_account(
             self.acc, place_id=self.acc.last_place_id, job_id=self.acc.last_job_id)
             if self.acc.last_place_id else self.app.toast("No recent game for this account", "warn"))
@@ -692,6 +694,10 @@ class CreateAccountDialog(BaseDialog):
         cap = button("Created it in another browser? Capture via login", None, I["key"])
         cap.clicked.connect(self._capture)
         self.root.addWidget(cap)
+        reset_b = button("Captcha keeps flagging? Reset the sign-up browser", "ghost", I["undo"])
+        reset_b.setToolTip("Clears Orbit's capture-browser profile (fresh cookies/session) so the captcha stops looping.")
+        reset_b.clicked.connect(self._reset_browser)
+        self.root.addWidget(reset_b)
         close = QHBoxLayout(); close.addStretch(1)
         c = button("Close", "ghost"); c.clicked.connect(self.reject); close.addWidget(c)
         self.root.addLayout(close)
@@ -759,6 +765,13 @@ class CreateAccountDialog(BaseDialog):
         self.app.start_browser_login()
         self.accept()
 
+    def _reset_browser(self):
+        n = A.reset_capture_browser()
+        if n:
+            self.app.toast(f"Reset the sign-up browser ({n} profile(s) cleared) — try “Open sign-up” again.", "success")
+        else:
+            self.app.toast("Sign-up browser was already clean. Close any open capture window first if the captcha persists.", "info")
+
 
 # =========================================================================== accounts page
 class AccountsPage(QWidget):
@@ -777,10 +790,13 @@ class AccountsPage(QWidget):
         right = QWidget(); rl = QHBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(8)
         add = button("Add account", "primary", I["add"]); add.clicked.connect(lambda: self._add_menu(add))
         create = button("Create account", None, I["person_add"]); create.clicked.connect(self._create)
+        refresh = button("Refresh cookies", "ghost", I["refresh"])
+        refresh.setToolTip("Rotate every account's cookie to a fresh one without re-logging in.")
+        refresh.clicked.connect(lambda: self.app.refresh_all_cookies())
         exp = button("Export", "ghost", I["upload"]); exp.clicked.connect(self._export)
-        for b in (create, exp, add):
+        for b in (create, refresh, exp, add):
             rl.addWidget(b)
-        lay.addWidget(page_header("Accounts", "Launch Roblox from any account, and keep them all in one place.", right))
+        add_sticky_header(outer, page_header("Accounts", "Launch Roblox from any account, and keep them all in one place.", right))
 
         stats = QHBoxLayout(); stats.setSpacing(14)
         self.s_total = StatCard(I["people"], "Accounts", C["accent"])

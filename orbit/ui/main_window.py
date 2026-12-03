@@ -106,6 +106,10 @@ class MainWindow(QMainWindow):
         self.log("info", "Orbit started – scanning for Roblox clients")
         self.store.load()
         self.refresh_accounts_ui()
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.timeout.connect(self._auto_refresh_tick)
+        if getattr(s, "auto_refresh_cookies", False):
+            self.refresh_timer.start(int(max(1.0, s.refresh_interval_hours) * 3600 * 1000))
         QTimer.singleShot(50, self.rescan)
         QTimer.singleShot(800, self.refresh_presence)
 
@@ -357,7 +361,7 @@ class MainWindow(QMainWindow):
             "minimize": lambda: m.minimize(targets),
             "maximize": lambda: m.maximize(targets),
             "restore_window": lambda: (m.leave_tiny(targets), m.restore(targets))[1],
-            "tile": lambda: m.tile(targets),
+            "tile": lambda: m.tile(targets, cell=(args[0], args[1]) if len(args) >= 2 else None),
             "cascade": lambda: m.cascade(targets),
             "tiny": lambda: m.set_tiny(targets),
             "resolution": lambda: m.set_resolution(args[0], args[1], targets),
@@ -533,6 +537,48 @@ class MainWindow(QMainWindow):
             daemon=True).start()
         self.log("info", "Opened pre-filled sign-up in your browser")
         return True
+
+    def set_auto_refresh(self, on: bool):
+        self.settings.auto_refresh_cookies = on
+        self.save_settings()
+        if on:
+            hours = max(1.0, float(getattr(self.settings, "refresh_interval_hours", 12.0)))
+            self.refresh_timer.start(int(hours * 3600 * 1000))
+            self.log("info", f"Auto cookie-refresh every {hours:g}h")
+        else:
+            self.refresh_timer.stop()
+
+    def _auto_refresh_tick(self):
+        self.refresh_all_cookies(silent=True)
+
+    def refresh_all_cookies(self, silent: bool = False):
+        if not self.store.all():
+            if not silent:
+                self.toast("No accounts to refresh", "warn")
+            return
+        if not silent:
+            self.toast("Refreshing cookies…", "info")
+
+        def work():
+            ok, fail = self.store.refresh_all()
+            self.bridge.toast.emit(f"Cookies refreshed: {ok} updated, {fail} unchanged/failed",
+                                   "success" if ok else "info")
+            self.bridge.accounts.emit()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def refresh_account_async(self, acc: Account):
+        def work():
+            try:
+                if self.store.refresh_account(acc):
+                    self.bridge.toast.emit(f"Refreshed {acc.title}'s cookie", "success")
+                else:
+                    self.bridge.toast.emit(f"Couldn't refresh {acc.title} — cookie may be expired", "warn")
+            except Exception as e:
+                self.bridge.toast.emit(f"Refresh failed: {e}", "error")
+            self.bridge.accounts.emit()
+
+        threading.Thread(target=work, daemon=True).start()
 
     def start_browser_login(self):
         if self._login_busy:

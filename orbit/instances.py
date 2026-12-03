@@ -400,12 +400,37 @@ class InstanceManager:
                 n += 1
         return n
 
-    def tile(self, targets=None, gap: int = 6) -> int:
+    def tile(self, targets=None, gap: int = 6, cell=None) -> int:
+        """Arrange instances in a grid.
+
+        cell=None  → auto-fit: cells sized to fill the work area (the default).
+        cell=(w,h) → every tile's *render area* is exactly w×h; as many columns as
+                     fit across the screen, rows wrap downward (may run past the
+                     bottom if there are many — that's intended for a fixed size).
+        """
         items = self._each(targets)
         if not items:
             return 0
         import math
         wa = w.work_area()
+        if cell:
+            cwc, chc = max(1, int(cell[0])), max(1, int(cell[1]))
+            ow, oh = w.outer_size_for_client(items[0].hwnd, cwc, chc)
+            cols = max(1, (wa.width + gap) // (ow + gap))
+            rows = math.ceil(len(items) / cols)
+            for idx, i in enumerate(items):
+                self._leave_tiny(i)
+                if i.hidden:
+                    w.show(i.hwnd, w.SW_SHOWNA)
+                    i.hidden = False
+                if w.is_minimized(i.hwnd) or w.is_maximized(i.hwnd):
+                    w.show(i.hwnd, w.SW_RESTORE)
+                r, c = divmod(idx, cols)
+                x = wa.left + gap + c * (ow + gap)
+                y = wa.top + gap + r * (oh + gap)
+                w.set_pos(i.hwnd, x, y, ow, oh, w.SWP_NOZORDER)
+            self._log("info", f"Tiled {len(items)} instance(s) at {cwc}×{chc} ({cols} across)")
+            return len(items)
         cols = math.ceil(math.sqrt(len(items)))
         rows = math.ceil(len(items) / cols)
         cw = (wa.width - gap * (cols + 1)) // cols
@@ -421,7 +446,7 @@ class InstanceManager:
             x = wa.left + gap + c * (cw + gap)
             y = wa.top + gap + r * (ch + gap)
             w.set_pos(i.hwnd, x, y, cw, ch, w.SWP_NOZORDER)
-        self._log("info", f"Tiled {len(items)} instance(s) in a {cols}×{rows} grid")
+        self._log("info", f"Tiled {len(items)} instance(s) in a {cols}×{rows} grid (auto-fit)")
         return len(items)
 
     def cascade(self, targets=None, step: int = 36) -> int:

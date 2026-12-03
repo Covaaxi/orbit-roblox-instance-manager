@@ -348,6 +348,36 @@ class AccountStore:
         self.save()
         return acc
 
+    # ---- cookie refresh --------------------------------------------------
+    def refresh_account(self, acc: Account) -> bool:
+        """Rotate one account's cookie to a fresh one without re-login. Updates
+        and saves on success. Returns True if the cookie was refreshed."""
+        if not acc.cookie:
+            return False
+        fresh = refresh_cookie(acc.cookie)
+        if fresh and fresh != acc.cookie:
+            acc.cookie = fresh
+            acc.valid = True
+            acc.last_used = time.time()
+            self.save()
+            self._log("success", f"Refreshed cookie for {acc.title}")
+            return True
+        return False
+
+    def refresh_all(self) -> tuple[int, int]:
+        """Refresh every account's cookie. Returns (refreshed, failed)."""
+        ok = fail = 0
+        for acc in list(self.accounts.values()):
+            try:
+                if self.refresh_account(acc):
+                    ok += 1
+                else:
+                    fail += 1
+            except Exception:
+                fail += 1
+        self._log("info", f"Cookie refresh: {ok} refreshed, {fail} unchanged/failed")
+        return ok, fail
+
     def import_text(self, text: str) -> tuple[int, int, list[str]]:
         """Import many lines of `.ROBLOSECURITY` cookies or `username:password`.
 
@@ -563,6 +593,81 @@ def _find_browser(prefer: str = "") -> tuple[str, str] | None:
             if kind == prefer:
                 return path, kind
     return cands[0][0], cands[0][1]
+
+
+def reset_capture_browser() -> int:
+    """Delete Orbit's capture-browser profiles (the `_login` profile and every
+    `_signup_*` profile) so a captcha-flagged session starts completely clean —
+    fresh cookies and storage. Profiles still locked by an open browser are left
+    in place (the next sign-up uses a brand-new profile anyway). Returns how many
+    profile folders were removed."""
+    import shutil
+    n = 0
+    targets = list(BROWSER_DIR.glob("_signup_*"))
+    login = BROWSER_DIR / "_login"
+    if login.exists():
+        targets.append(login)
+    for d in targets:
+        before = d.exists()
+        shutil.rmtree(d, ignore_errors=True)
+        if before and not d.exists():
+            n += 1
+    return n
+
+
+def refresh_cookie(cookie: str) -> str | None:
+    """Rotate a `.ROBLOSECURITY` cookie to a fresh one **without re-login**, using
+    Roblox's authentication-ticket redeem flow (the same trick account managers
+    use to keep sessions alive). Returns the new cookie string, or None if it
+    couldn't be refreshed (e.g. the cookie is already invalid/expired).
+
+    This never changes the password or signs anyone out — it just asks Roblox for
+    a freshly-rotated session cookie for the same session.
+    """
+    import urllib.error as ue
+    import urllib.request as ur
+    cookie = _clean_cookie(cookie)
+    if not cookie:
+        return None
+    base = {
+        "User-Agent": UA,
+        "Cookie": f".ROBLOSECURITY={cookie}",
+        "Referer": "https://www.roblox.com/",
+        "Origin": "https://www.roblox.com",
+        "Content-Type": "application/json",
+    }
+    TICKET = "https://auth.roblox.com/v1/authentication-ticket/"
+    REDEEM = "https://auth.roblox.com/v1/authentication-ticket/redeem"
+
+    def post(url, headers, data=b"{}"):
+        req = ur.Request(url, data=data, method="POST", headers=headers)
+        try:
+            return ur.urlopen(req, timeout=10)
+        except ue.HTTPError as e:
+            return e  # still exposes .headers
+
+    try:
+        # 1) a POST without the CSRF token returns 403 + the token to use
+        r0 = post(TICKET, base)
+        csrf = r0.headers.get("x-csrf-token")
+        if not csrf:
+            return None
+        h = {**base, "X-CSRF-TOKEN": csrf}
+        # 2) request an authentication ticket
+        r1 = post(TICKET, h)
+        ticket = r1.headers.get("rbx-authentication-ticket")
+        if not ticket:
+            return None
+        # 3) redeem it — the response's Set-Cookie carries a fresh .ROBLOSECURITY
+        r2 = post(REDEEM, {**h, "RBXAuthenticationNegotiation": "1"},
+                  data=json.dumps({"authenticationTicket": ticket}).encode())
+        for sc in (r2.headers.get_all("Set-Cookie") or []):
+            m = re.search(r"\.ROBLOSECURITY=([^;]+)", sc)
+            if m and len(m.group(1)) > 100 and "DELETED" not in m.group(1):
+                return m.group(1)
+    except Exception:
+        return None
+    return None
 
 
 def open_in_browser(account: Account, log=lambda l, m: None, prefer: str = "",

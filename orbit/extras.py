@@ -30,16 +30,20 @@ class Settings:
     scan_interval_sec: float = 2.0
     res_width: int = 800
     res_height: int = 600
+    tile_mode: str = "Auto-fit"   # "Auto-fit" or a "W×H" tile size
     multi_instance: bool = True
     resolve_usernames: bool = True
     minimize_to_tray: bool = True
     always_on_top: bool = False
     browser: str = "auto"   # preferred external browser kind, or "auto"
+    auto_refresh_cookies: bool = False
+    refresh_interval_hours: float = 12.0
     hotkeys_enabled: bool = True
     fps_cap: int = 30
     labels: dict = field(default_factory=dict)
     afk_excluded: list = field(default_factory=list)
     hotkeys: dict = field(default_factory=dict)   # action -> spec, e.g. "Ctrl+Alt+F5"
+    theme_colors: dict = field(default_factory=dict)   # color-key -> hex override
 
     @classmethod
     def load(cls) -> "Settings":
