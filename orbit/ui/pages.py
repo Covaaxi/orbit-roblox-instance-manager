@@ -900,7 +900,7 @@ class SettingsPage(QWidget):
         lay.addWidget(hc)
 
         ac = Card(padding=22, spacing=8)
-        ac.lay.addWidget(card_header(I["info"], "About Orbit", "Roblox instance manager · v1.1", C["info"]))
+        ac.lay.addWidget(card_header(I["info"], "About Orbit", "Roblox instance manager · v1.1.1", C["info"]))
         p = label(f"Settings file: {SETTINGS_FILE}", "SectionHint", wrap=True)
         p.setTextInteractionFlags(Qt.TextSelectableByMouse)
         ac.lay.addWidget(p)

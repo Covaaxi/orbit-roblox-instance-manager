@@ -90,6 +90,8 @@ class Account:
     last_used: float = 0.0
     last_place_id: str = ""
     last_job_id: str = ""
+    last_link: str = ""              # last private-server / share link used
+    last_join_kind: str = "place"    # which launch tab was used last
     group: str = ""
     pinned: bool = False             # floats to the top of the list
     order: float = 0.0               # manual sort position (drag / move-to-top)
@@ -159,6 +161,16 @@ class RobloxWeb:
         if status != 200:
             raise LoginError("Cookie is invalid or expired")
         return json.loads(body)
+
+    def user_by_username(self, username: str) -> dict | None:
+        """Resolve a username to {id, name, displayName}, or None."""
+        status, _, body = self._request(
+            "POST", "https://users.roblox.com/v1/usernames/users",
+            body={"usernames": [username], "excludeBannedUsers": False})
+        if status != 200:
+            return None
+        data = json.loads(body).get("data") or []
+        return data[0] if data else None
 
     def thumbnail_url(self, user_id: str) -> str | None:
         url = (f"https://thumbnails.roblox.com/v1/users/avatar-headshot"

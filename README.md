@@ -97,7 +97,8 @@ Store accounts locally and launch any of them signed-in — straight into a plac
 ### 👥 Account manager
 - **Add accounts** three ways — sign in through a real browser, paste a `.ROBLOSECURITY` cookie, or paste `username:password` in bulk.
 - **Launch signed-in** as any account with an authentication ticket — no logging in and out.
-- **Join anything** — by Place ID, by Place + Job ID (a specific server), or by private-server link. **Rejoin** the last game per account.
+- **Join anything** — by Place ID, by Place + Job ID (a specific server), by private-server or share link, **by another player's username**, or **follow one of your own accounts into the same server**. Your last place / server / private link is remembered per account, so **Rejoin** is one click.
+- **Private servers that actually launch** — Orbit opens the link signed-in in its built-in browser and hands Roblox's own play button straight to the client, so private and new share links join reliably.
 - **Groups** — sort accounts into folders (Mains, Farm, Trading…) with a group chip on each card and a group filter, built for big lists.
 - **Your own order** — drag cards to arrange them, **pin** the ones you use most to the top, or “Move to top” from the menu. Filtering by group reflows the rest to fill the gap.
 - **Live status** — see which accounts are Online, In game (with the game name), or running on this PC.

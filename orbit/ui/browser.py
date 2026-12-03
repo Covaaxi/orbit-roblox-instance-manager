@@ -17,7 +17,7 @@ import json
 import threading
 
 try:
-    from PySide6.QtWebEngineCore import QWebEngineProfile
+    from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage
     from PySide6.QtWebEngineWidgets import QWebEngineView
     from PySide6.QtNetwork import QNetworkCookie
     HAS_WEBENGINE = True
@@ -98,6 +98,28 @@ _FILL_JS = """
 """
 
 
+if HAS_WEBENGINE:
+    class LaunchPage(QWebEnginePage):
+        """A page that hands Roblox's own launch protocol to Windows.
+
+        QtWebEngine blocks unknown URL schemes, so clicking a game's play button
+        (which navigates to ``roblox-player:…``) does nothing by default. We catch
+        that scheme and ShellExecute it, which starts the real Roblox client with
+        exactly the join parameters Roblox's site resolved — the reliable way to
+        join private servers and new-style share links.
+        """
+        def acceptNavigationRequest(self, url, nav_type, is_main_frame):
+            scheme = url.scheme().lower()
+            if scheme in ("roblox-player", "roblox", "roblox-studio"):
+                try:
+                    import ctypes
+                    ctypes.windll.shell32.ShellExecuteW(None, "open", url.toString(), None, None, 1)
+                except Exception:
+                    pass
+                return False
+            return super().acceptNavigationRequest(url, nav_type, is_main_frame)
+
+
 class BrowserWindow(QMainWindow):
     def __init__(self, app, title: str, *, url: str = ROBLOX_HOME, profile_key: str = "",
                  cookie: str = "", fill: dict | None = None, on_cookie=None, persistent: bool = True):
@@ -119,8 +141,7 @@ class BrowserWindow(QMainWindow):
         if cookie:
             _inject_cookie(prof, cookie)
         self.view = QWebEngineView()
-        from PySide6.QtWebEngineCore import QWebEnginePage
-        self.view.setPage(QWebEnginePage(prof, self.view))
+        self.view.setPage(LaunchPage(prof, self.view))
 
         root = QWidget(); self.setCentralWidget(root)
         lay = QVBoxLayout(root); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0)
@@ -207,9 +228,11 @@ def set_windows_on_top(on: bool) -> None:
             pass
 
 
-def open_account(app, acc) -> "BrowserWindow":
-    """Open an account, signed in, in its own in-app browser window."""
-    win = BrowserWindow(app, acc.title, profile_key=acc.user_id, cookie=acc.cookie, url=ROBLOX_HOME)
+def open_account(app, acc, url: str | None = None) -> "BrowserWindow":
+    """Open an account, signed in, in its own in-app browser window. Pass a url to
+    land on a specific page (e.g. a private-server link to join)."""
+    win = BrowserWindow(app, acc.title, profile_key=acc.user_id, cookie=acc.cookie,
+                        url=url or ROBLOX_HOME)
     win.show(); win.raise_(); win.activateWindow()
     return win
 

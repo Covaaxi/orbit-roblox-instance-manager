@@ -248,22 +248,63 @@ class AccountCard(QFrame):
 
     # ------------------------------------------------------------------ actions
     def _launch_menu(self):
+        a = self.acc
         m = QMenu(self)
-        m.addAction(icon(I["launch"]), "Launch (home / last)", lambda: self.app.launch_account(self.acc))
-        if self.acc.last_place_id:
-            m.addAction(icon(I["refresh"]), f"Rejoin last game ({self.acc.last_place_id})",
-                        lambda: self.app.launch_account(self.acc, place_id=self.acc.last_place_id,
-                                                        job_id=self.acc.last_job_id))
+        m.addAction(icon(I["launch"]), "Launch (home / last)", lambda: self.app.launch_account(a))
+        if a.last_place_id:
+            m.addAction(icon(I["refresh"]), f"Rejoin last game ({a.last_place_id})",
+                        lambda: self.app.launch_account(a, place_id=a.last_place_id, job_id=a.last_job_id))
+        if a.last_link:
+            m.addAction(icon(I["link"]), "Rejoin last private server",
+                        lambda: self._rejoin_private())
         m.addSeparator()
         m.addAction(icon(I["game"]), "Join by Place ID…", lambda: self._join("place"))
         m.addAction(icon(I["layers"]), "Join by Job ID…", lambda: self._join("job"))
         m.addAction(icon(I["link"]), "Join private server link…", lambda: self._join("private"))
+        m.addSeparator()
+        m.addAction(icon(I["people"]), "Join a player by username…", lambda: self._join("player"))
+        if any(x.user_id != a.user_id for x in self.app.store.all()):
+            m.addAction(icon(I["people"]), "Follow one of my accounts…", lambda: self._join("account"))
         m.exec(self.cursor().pos())
+
+    def _rejoin_private(self):
+        # browser join is the reliable path for private / share links
+        a = self.acc
+        if a.last_link.startswith("http"):
+            self.app.open_account_browser(a, url=a.last_link)
+        else:
+            self._join("private")
 
     def _join(self, kind: str):
         dlg = JoinDialog(self, self.acc, kind)
-        if dlg.exec() == QDialog.Accepted:
-            self.app.launch_account(self.acc, **dlg.result())
+        if dlg.exec() != QDialog.Accepted:
+            return
+        p = dlg.payload()
+        a = self.acc
+        a.last_join_kind = p["mode"]
+        if p["mode"] == "player":
+            name = p["username"]
+            if name:
+                self.app.follow_into(a, username=name, label=name)
+        elif p["mode"] == "account":
+            uid = p["uid"]
+            if uid:
+                self.app.follow_into(a, target_uid=uid, label=p.get("label", ""))
+        elif p["mode"] == "private":
+            a.last_link = p["raw"]
+            self.app.store.save()
+            if p["browser"] and p["raw"].startswith("http"):
+                self.app.open_account_browser(a, url=p["raw"])
+            elif p["place_id"]:
+                self.app.launch_account(a, place_id=p["place_id"], job_id="",
+                                        access_code=p["access_code"], link_code=p["link_code"])
+            elif p["raw"].startswith("http"):
+                self.app.open_account_browser(a, url=p["raw"])
+            else:
+                self.app.toast("Couldn't read that private-server link — paste the full share link", "warn")
+        else:
+            self.app.store.save()
+            self.app.launch_account(a, **{k: v for k, v in p.items() if k != "mode"})
 
     def _open_browser(self):
         self.app.open_account_browser(self.acc)
@@ -396,6 +437,19 @@ def field(parent_layout, title, widget, hint=""):
     parent_layout.addWidget(widget)
 
 
+def field2(parent_layout, title, widget, hint="") -> QWidget:
+    """Like field(), but wraps the label + control in one container so the whole
+    row can be shown or hidden as a unit."""
+    box = QWidget()
+    col = QVBoxLayout(box); col.setContentsMargins(0, 0, 0, 0); col.setSpacing(4)
+    col.addWidget(label(title, "SectionTitle"))
+    if hint:
+        col.addWidget(label(hint, "SectionHint", wrap=True))
+    col.addWidget(widget)
+    parent_layout.addWidget(box)
+    return box
+
+
 class EditDialog(BaseDialog):
     def __init__(self, parent, acc: Account):
         super().__init__(parent, "Edit account")
@@ -450,28 +504,77 @@ class AddUserPassDialog(BaseDialog):
 class JoinDialog(BaseDialog):
     def __init__(self, parent, acc: Account, kind: str = "place"):
         super().__init__(parent, f"Launch {acc.title}")
-        self._kind = kind
+        self.acc = acc
+        kind = kind or acc.last_join_kind or "place"
         self.r_place = QRadioButton("Place ID")
         self.r_job = QRadioButton("Place ID + Job ID (specific server)")
         self.r_priv = QRadioButton("Private server link")
-        {"place": self.r_place, "job": self.r_job, "private": self.r_priv}[kind].setChecked(True)
-        for r in (self.r_place, self.r_job, self.r_priv):
+        self.r_player = QRadioButton("Join a player by username")
+        self.r_acct = QRadioButton("Follow one of my accounts (same server)")
+        self._radios = {"place": self.r_place, "job": self.r_job, "private": self.r_priv,
+                        "player": self.r_player, "account": self.r_acct}
+        self._radios.get(kind, self.r_place).setChecked(True)
+        for r in self._radios.values():
             self.root.addWidget(r)
-        self.place = QLineEdit(acc.last_place_id); self.place.setPlaceholderText("Place ID, e.g. 920587237")
-        self.job = QLineEdit(); self.job.setPlaceholderText("Job ID (server GUID)")
-        self.link = QLineEdit(); self.link.setPlaceholderText("https://www.roblox.com/games/…?privateServerLinkCode=…")
-        field(self.root, "Place ID", self.place)
-        field(self.root, "Job ID", self.job)
-        field(self.root, "Private server link", self.link)
-        self.add_buttons("Launch")
+            r.toggled.connect(self._sync)
 
-    def result(self) -> dict:
-        if self.r_priv.isChecked():
-            place, code = _parse_private_link(self.link.text().strip())
-            return {"place_id": place or self.place.text().strip(), "link_code": code}
-        if self.r_job.isChecked():
-            return {"place_id": self.place.text().strip(), "job_id": self.job.text().strip()}
-        return {"place_id": self.place.text().strip()}
+        self.place = QLineEdit(acc.last_place_id); self.place.setPlaceholderText("Place ID, e.g. 920587237")
+        self.job = QLineEdit(acc.last_job_id); self.job.setPlaceholderText("Job ID (server GUID)")
+        self.link = QLineEdit(acc.last_link)
+        self.link.setPlaceholderText("Private-server share link, or …?privateServerLinkCode=…")
+        self.username = QLineEdit(); self.username.setPlaceholderText("Their Roblox username")
+        self.acct_combo = QComboBox()
+        for a in parent.app.store.all():
+            if a.user_id != acc.user_id:
+                self.acct_combo.addItem(f"{a.title}  (@{a.username})", a.user_id)
+
+        self.f_place = field2(self.root, "Place ID", self.place)
+        self.f_job = field2(self.root, "Job ID", self.job)
+        self.f_link = field2(self.root, "Private server / share link", self.link)
+        self.use_browser = Toggle(True)
+        self.f_browser = setting_row("Join through Orbit's browser (most reliable)", "Opens the link signed in as "
+                                     "this account — click the server's play button to launch.", self.use_browser)
+        self.root.addWidget(self.f_browser)
+        self.f_user = field2(self.root, "Username", self.username,
+                             "Joins the exact server they're in, when their join privacy allows it.")
+        self.f_acct = field2(self.root, "Account", self.acct_combo,
+                             "Joins the same server one of your other accounts is currently in.")
+        self.add_buttons("Launch")
+        self._sync()
+
+    def _sync(self):
+        m = self.mode()
+        self.f_place.setVisible(m in ("place", "job"))
+        self.f_job.setVisible(m == "job")
+        self.f_link.setVisible(m == "private")
+        self.f_browser.setVisible(m == "private")
+        self.f_user.setVisible(m == "player")
+        self.f_acct.setVisible(m == "account")
+        if m == "account" and self.acct_combo.count() == 0:
+            self.acct_combo.addItem("— no other accounts —", "")
+        self.adjustSize()
+
+    def mode(self) -> str:
+        for name, r in self._radios.items():
+            if r.isChecked():
+                return name
+        return "place"
+
+    def payload(self) -> dict:
+        m = self.mode()
+        if m == "private":
+            place, link_code, access_code = _parse_private_link(self.link.text().strip())
+            return {"mode": m, "place_id": place or self.place.text().strip(),
+                    "link_code": link_code, "access_code": access_code,
+                    "raw": self.link.text().strip(), "browser": self.use_browser.isChecked()}
+        if m == "player":
+            return {"mode": m, "username": self.username.text().strip()}
+        if m == "account":
+            return {"mode": m, "uid": self.acct_combo.currentData(),
+                    "label": self.acct_combo.currentText().split("  (")[0]}
+        if m == "job":
+            return {"mode": m, "place_id": self.place.text().strip(), "job_id": self.job.text().strip()}
+        return {"mode": m, "place_id": self.place.text().strip()}
 
 
 class ExportDialog(BaseDialog):
@@ -495,17 +598,38 @@ class ExportDialog(BaseDialog):
         return fmt, self.inc_cookies.isChecked(), self.inc_pw.isChecked()
 
 
-def _parse_private_link(url: str) -> tuple[str, str]:
+def _parse_private_link(url: str) -> tuple[str, str, str]:
+    """Pull (place_id, link_code, access_code) out of a private-server / share link.
+
+    Handles the legacy form ``…/games/<id>/…?privateServerLinkCode=<code>`` and the
+    newer share form ``…/share?code=<code>&type=Server`` (and the roblox:// deep
+    link). Codes are captured greedily and URL-decoded — the old
+    ``[A-Za-z0-9]+`` regex truncated any code containing ``-`` or ``_``, which is
+    why private joins silently failed.
+    """
     import re
+    import urllib.parse as _up
+    url = url.strip()
     place = ""
     m = re.search(r"/games/(\d+)", url)
     if m:
         place = m.group(1)
-    code = ""
-    m = re.search(r"privateServerLinkCode=([A-Za-z0-9]+)", url)
+    link_code = access_code = ""
+    m = re.search(r"privateServerLinkCode=([^&#\s]+)", url)
     if m:
-        code = m.group(1)
-    return place, code
+        link_code = _up.unquote(m.group(1))
+    # newer share links: ?code=<token>&type=Server  (also roblox://…/share_links)
+    if re.search(r"[?&]type=Server", url, re.I) or "share_links" in url or "/share" in url:
+        m = re.search(r"[?&]code=([^&#\s]+)", url)
+        if m:
+            access_code = _up.unquote(m.group(1))
+    # a bare code typed on its own
+    if not (link_code or access_code) and url and "://" not in url and "/" not in url:
+        if "-" in url:
+            access_code = url
+        else:
+            link_code = url
+    return place, link_code, access_code
 
 
 # =========================================================================== create-account dialog

@@ -448,14 +448,60 @@ class MainWindow(QMainWindow):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def open_account_browser(self, acc: Account):
+    def follow_into(self, acc: Account, target_uid: str | None = None,
+                    username: str | None = None, label: str = ""):
+        """Launch `acc` into the exact server another player is in — found via the
+        presence API. `target_uid` for a managed account, or `username` to look one
+        up first. Private servers are only joinable this way if `acc` has access."""
+        self.toast(f"Finding {label or username or 'the'} server…", "info")
+
+        def work():
+            uid, name = target_uid, (label or username or "")
+            try:
+                if uid is None and username:
+                    u = self.store.web.user_by_username(username)
+                    if not u:
+                        self.bridge.toast.emit(f"No Roblox user named “{username}”", "warn")
+                        return
+                    uid = str(u["id"]); name = u.get("displayName") or u.get("name") or username
+                cookie = acc.cookie or next((a.cookie for a in self.store.all() if a.cookie and a.valid), "")
+                if not cookie:
+                    self.bridge.toast.emit("Need a signed-in account to look up presence", "warn")
+                    return
+                pres = (self.presence.get(uid) if uid in self.presence else None) \
+                    or self.store.web.presence([uid], cookie).get(uid, {})
+                ptype = pres.get("userPresenceType")
+                place = str(pres.get("placeId") or "")
+                job = str(pres.get("gameId") or "")
+                root = str(pres.get("rootPlaceId") or "")
+                if ptype != 2 or not (place or root):
+                    self.bridge.toast.emit(f"{name or 'That player'} isn't in a joinable game right now", "warn")
+                    return
+                if place and job:
+                    self.store.web.launch(acc, place_id=place, job_id=job)
+                    msg = f"Joining {name or 'their'} server as {acc.title}"
+                else:
+                    self.store.web.launch(acc, place_id=place or root)
+                    msg = (f"Joined {name or 'their'} game as {acc.title} — couldn't target their exact "
+                           "server (their join privacy hides it)")
+                self.store.save()
+                self.bridge.toast.emit(msg, "success")
+                self.bridge.log.emit("success", msg)
+                self.bridge.accounts.emit()
+            except Exception as e:
+                self.bridge.log.emit("error", f"Follow/join failed: {e}")
+                self.bridge.toast.emit(f"Couldn't join: {e}", "error")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def open_account_browser(self, acc: Account, url: str | None = None):
         from .browser import HAS_WEBENGINE, open_account
         if HAS_WEBENGINE:
             if not acc.cookie:
                 self.toast("This account has no saved cookie to sign in with", "warn")
                 return
             try:
-                open_account(self, acc)
+                open_account(self, acc, url=url)
                 acc.last_used = time.time()
                 self.store.save()
                 self.toast(f"Opened {acc.title} in Orbit's browser", "success")
