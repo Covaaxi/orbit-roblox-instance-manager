@@ -480,10 +480,10 @@ class CreateAccountDialog(BaseDialog):
         self.root.addWidget(hline())
         row = QHBoxLayout()
         gen = button("Generate", None, I["shuffle"]); gen.clicked.connect(self.generate)
-        openb = button("Open Roblox sign-up", "primary", I["globe"]); openb.clicked.connect(self._open_signup)
+        openb = button("Open sign-up in Orbit", "primary", I["globe"]); openb.clicked.connect(self._open_signup)
         row.addWidget(gen); row.addStretch(1); row.addWidget(openb)
         self.root.addLayout(row)
-        cap = button("I created it — capture via browser login", None, I["key"])
+        cap = button("Created it in another browser? Capture via login", None, I["key"])
         cap.clicked.connect(self._capture)
         self.root.addWidget(cap)
         close = QHBoxLayout(); close.addStretch(1)
@@ -493,14 +493,17 @@ class CreateAccountDialog(BaseDialog):
         self.u_mode.currentIndexChanged.connect(self._sync)
         self.p_mode.currentIndexChanged.connect(self._sync)
         self.b_mode.currentIndexChanged.connect(self._sync)
+        # editing a generated value flips that field to "Choose myself"
+        self.username.textEdited.connect(lambda _: self.u_mode.setCurrentIndex(1))
+        self.password.textEdited.connect(lambda _: self.p_mode.setCurrentIndex(1))
         self.generate()
 
     def _sync(self):
+        # username and password stay editable in both modes — editing one just
+        # switches it to "Choose myself"; the toggles only shape what Generate rolls.
         rand_u = self.u_mode.currentIndex() == 0
-        self.username.setReadOnly(rand_u)
         for t in (self.chk_letters, self.chk_numbers, self.chk_underscore):
             t.setEnabled(rand_u)
-        self.password.setReadOnly(self.p_mode.currentIndex() == 0)
         manual_b = self.b_mode.currentIndex() == 1
         for w in (self.b_year, self.b_month, self.b_day):
             w.setEnabled(manual_b)
@@ -523,13 +526,26 @@ class CreateAccountDialog(BaseDialog):
         if not A.is_21_plus(y, m, d):
             self.app.toast("Birthday must be 21 or older", "warn")
             return
-        A._copy_clipboard(self.password.text())
-        url = A.signup_url(self.username.text().strip(), (y, m, d),
-                           self.gender.currentText() if self.gender.currentIndex() else "")
+        username = self.username.text().strip()
+        password = self.password.text()
+        gender = self.gender.currentText() if self.gender.currentIndex() else ""
+        fill = {"username": username, "password": password, "gender": gender, "birthday": (y, m, d)}
+        # preferred: Orbit's own in-app browser, which fills every field and
+        # captures the account for you. You still solve the captcha and submit.
+        if self.app.open_signup_browser(fill):
+            A._copy_clipboard(password)
+            self.app.toast("Opened sign-up in Orbit and filled your details — solve the captcha, press Sign Up, "
+                           "and Orbit captures the account automatically.", "info")
+            self.app.log("info", f"In-app sign-up for “{username}”")
+            self.accept()
+            return
+        # fallback: an external browser. Roblox only pre-fills the birthday there.
+        A._copy_clipboard(password)
         import webbrowser
-        webbrowser.open(url)
-        self.app.toast("Opened Roblox sign-up — password copied to clipboard. Complete the captcha yourself.", "info")
-        self.app.log("info", f"Opened sign-up for suggested username “{self.username.text().strip()}”")
+        webbrowser.open(A.signup_url(username, (y, m, d), gender))
+        self.app.toast("Opened Roblox sign-up in your browser — password copied. Roblox only pre-fills the "
+                       "birthday, so paste the username and password yourself.", "info")
+        self.app.log("info", f"Opened external sign-up for “{username}”")
 
     def _capture(self):
         self.app.toast("After you finish sign-up, log in in the browser window to capture the account.", "info")

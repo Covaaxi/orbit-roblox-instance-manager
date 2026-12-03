@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import threading
+import time
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QFont
@@ -448,6 +449,22 @@ class MainWindow(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def open_account_browser(self, acc: Account):
+        from .browser import HAS_WEBENGINE, open_account
+        if HAS_WEBENGINE:
+            if not acc.cookie:
+                self.toast("This account has no saved cookie to sign in with", "warn")
+                return
+            try:
+                open_account(self, acc)
+                acc.last_used = time.time()
+                self.store.save()
+                self.toast(f"Opened {acc.title} in Orbit's browser", "success")
+                self.log("info", f"Opened {acc.title} in the in-app browser")
+                self.refresh_accounts_ui()
+                return
+            except Exception as e:
+                self.log("warn", f"In-app browser failed ({e}); using external browser")
+        # fallback: external Chrome/Edge
         self.toast(f"Opening {acc.title} in a browser…", "info")
 
         def work():
@@ -457,6 +474,30 @@ class MainWindow(QMainWindow):
             self.bridge.log.emit("info" if ok else "error", msg)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def open_signup_browser(self, fill: dict) -> bool:
+        """Open the in-app sign-up browser (pre-filled). Returns False if unavailable."""
+        from .browser import HAS_WEBENGINE, open_signup
+        if not HAS_WEBENGINE:
+            return False
+
+        def on_cookie(value: str):
+            # fires on the GUI thread via the cookie store signal
+            def work():
+                try:
+                    acc = self.store.add_by_cookie(value)
+                    self.bridge.acct_login.emit(acc, f"Account created — added {acc.title}")
+                except Exception as e:
+                    self.bridge.log.emit("warn", f"Captured a cookie but couldn't add it: {e}")
+            threading.Thread(target=work, daemon=True).start()
+
+        try:
+            open_signup(self, fill, on_cookie)
+            self.log("info", "Opened the in-app sign-up browser")
+            return True
+        except Exception as e:
+            self.log("warn", f"In-app sign-up browser failed: {e}")
+            return False
 
     def start_browser_login(self):
         if self._login_busy:

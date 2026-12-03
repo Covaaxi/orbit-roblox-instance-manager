@@ -100,7 +100,7 @@ Store accounts locally and launch any of them signed-in — straight into a plac
 - **Join anything** — by Place ID, by Place + Job ID (a specific server), or by private-server link. **Rejoin** the last game per account.
 - **Groups** — sort accounts into folders (Mains, Farm, Trading…) with a group chip on each card and a group filter, built for big lists.
 - **Live status** — see which accounts are Online, In game (with the game name), or running on this PC.
-- **Open in a browser** signed in as the account, in its own profile.
+- **Built-in browser** — open any account signed-in inside Orbit's own browser window, each with its own isolated profile, so several accounts stay logged in at once.
 - **Aliases, descriptions & export** (JSON, CSV, cookies, or `username:password`).
 
 ### ⚡ Power tools
@@ -137,7 +137,7 @@ Or build the exe with `build.bat` (PyInstaller + `Orbit.spec`) → `dist\Orbit.e
 
 ## Good to know
 
-- **Creating accounts** — Orbit has a helper that generates a username, a strong password and a 21+ birthday, then opens **Roblox's own sign-up page** pre-filled. You complete the CAPTCHA and submit it yourself; Orbit never automates account creation or bypasses CAPTCHAs.
+- **Creating accounts** — Orbit generates a username, a strong password and a 21+ birthday (all editable), then opens **Roblox's own sign-up page inside its built-in browser** with those details filled in. You solve the CAPTCHA and press Sign Up yourself; Orbit then captures the new account automatically. It never submits the form, bypasses the CAPTCHA, or mass-creates accounts.
 - **"Disable 3D rendering"** — a program outside the game can't call Roblox's rendering switch; render saver gets the same effect from outside (one drawn pixel + Windows throttling).
 - **FPS cap** uses a fast flag newer clients may ignore; Bloxstrap/Fishstrap can override it.
 - **Multi-instance** must be enabled *before* the first client starts.
