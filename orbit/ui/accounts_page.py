@@ -169,13 +169,14 @@ class AccountCard(QFrame):
         launch = button("Launch", "primary", I["launch"], "Launch Roblox signed in as this account")
         launch.setFixedHeight(32)
         launch.clicked.connect(self._launch_menu)
+        browse = button("Browser", None, I["globe"], "Open this account in Orbit's browser")
+        browse.setFixedHeight(32)
+        browse.clicked.connect(self._open_browser)
         acts.addWidget(launch)
+        acts.addWidget(browse)
         acts.addStretch(1)
-        for glyph, tip, fn in [
-            (I["globe"], "Open this account in a browser", self._open_browser),
-            (I["edit"], "Edit alias & description", self._edit),
-        ]:
-            b = IconButton(glyph, tip); b.clicked.connect(fn); acts.addWidget(b)
+        edit = IconButton(I["edit"], "Edit alias, group & description")
+        edit.clicked.connect(self._edit); acts.addWidget(edit)
         more = IconButton(I["more"], "More")
         more.clicked.connect(lambda: self._more(more))
         acts.addWidget(more)
