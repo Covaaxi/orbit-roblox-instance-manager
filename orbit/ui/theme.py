@@ -87,6 +87,7 @@ I = {
     "edit": "", "tag": "", "shuffle": "", "shield": "",
     "signout": "", "person_add": "", "cookie": "", "search": "",
     "dice": "", "cake": "", "wand": "",
+    "pin": "", "unpin": "", "drag": "", "up": "",
 }
 
 
@@ -116,6 +117,7 @@ QToolTip {{ background: {C['surface3']}; color: {C['text']}; border: 1px solid {
 #Card {{ background: {C['surface']}; border: 1px solid {C['border']}; border-radius: {RADIUS['lg']}px; }}
 #InstanceCard {{ background: {C['surface']}; border: 1px solid {C['border']}; border-radius: {RADIUS['lg']}px; }}
 #InstanceCard:hover {{ border: 1px solid {C['border_hi']}; }}
+#InstanceCard[drop="true"] {{ border: 1px solid {C['accent']}; background: {C['surface2']}; }}
 #Inset {{ background: {C['surface2']}; border-radius: {RADIUS['md']}px; }}
 
 QPushButton {{ background: {C['surface2']}; border: 1px solid {C['border']}; border-radius: 9px;

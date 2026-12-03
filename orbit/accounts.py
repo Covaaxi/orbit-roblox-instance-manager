@@ -91,6 +91,8 @@ class Account:
     last_place_id: str = ""
     last_job_id: str = ""
     group: str = ""
+    pinned: bool = False             # floats to the top of the list
+    order: float = 0.0               # manual sort position (drag / move-to-top)
     # transient (not persisted verbatim but fine to keep)
     valid: bool = True
 
@@ -294,6 +296,7 @@ class AccountStore:
                 known = {k: v for k, v in a.items() if k in Account.__dataclass_fields__}
                 acc = Account(**known)
                 self.accounts[acc.user_id] = acc
+            self._seed_order()
             self._log("info", f"Loaded {len(self.accounts)} account(s)")
         except Exception as e:
             self._log("error", f"Could not read accounts file: {e}")
@@ -311,7 +314,8 @@ class AccountStore:
         cookie = _clean_cookie(cookie)
         info = self.web.whoami(cookie)
         uid = str(info["id"])
-        acc = self.accounts.get(uid) or Account(user_id=uid, username=info["name"])
+        acc = self.accounts.get(uid) or Account(user_id=uid, username=info["name"],
+                                                order=self._next_order())
         acc.username = info["name"]
         acc.display_name = info.get("displayName", "") or info["name"]
         acc.cookie = cookie
@@ -383,6 +387,36 @@ class AccountStore:
         return sorted({a.group.strip() for a in self.accounts.values() if a.group.strip()},
                       key=str.lower)
 
+    # ---- ordering --------------------------------------------------------
+    def _next_order(self) -> float:
+        """An order value that puts a new account at the bottom of the list."""
+        return max((a.order for a in self.accounts.values()), default=0.0) + 1.0
+
+    def _seed_order(self) -> None:
+        """First run after upgrading: give every account a stable order so the
+        list keeps the grouping/alphabetical order people were used to, before
+        manual drag-ordering takes over."""
+        accs = list(self.accounts.values())
+        if len(accs) > 1 and all(a.order == 0.0 for a in accs):
+            for i, a in enumerate(sorted(accs, key=lambda x: (x.group.lower(), x.title.lower()))):
+                a.order = float(i + 1)
+
+    def set_pinned(self, acc: Account, pinned: bool) -> None:
+        acc.pinned = bool(pinned)
+        self.save()
+
+    def move_to_top(self, acc: Account) -> None:
+        acc.order = min((a.order for a in self.accounts.values()), default=0.0) - 1.0
+        self.save()
+
+    def reorder(self, ordered_ids: list[str]) -> None:
+        """Assign sequential order values from a full list of user_ids."""
+        for i, uid in enumerate(ordered_ids):
+            a = self.accounts.get(uid)
+            if a:
+                a.order = float(i)
+        self.save()
+
     def remove(self, acc: Account) -> None:
         self.accounts.pop(acc.user_id, None)
         self.save()
@@ -400,7 +434,9 @@ class AccountStore:
 
     # ---- export ----------------------------------------------------------
     def all(self) -> list[Account]:
-        return sorted(self.accounts.values(), key=lambda a: (a.group, a.title.lower()))
+        # pinned first, then the manual order, then alphabetical as a tiebreak.
+        return sorted(self.accounts.values(),
+                      key=lambda a: (not a.pinned, a.order, a.title.lower()))
 
     def export(self, path: str, fmt: str, include_cookies: bool, include_passwords: bool) -> None:
         accs = self.all()

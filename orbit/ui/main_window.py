@@ -15,7 +15,7 @@ from .. import accounts as accts
 from .. import win32 as w
 from ..accounts import Account, CaptchaRequired
 from ..antiafk import AntiAFKEngine
-from ..extras import DEFAULT_HOTKEYS, HotkeyThread, MultiInstance, Settings
+from ..extras import HotkeyThread, MultiInstance, Settings, build_hotkeys
 from ..instances import InstanceManager, RobloxInstance
 from .accounts_page import AccountsPage
 from .pages import (ActivityPage, AfkPage, InstanceCard, InstancesPage, PerformancePage,
@@ -586,7 +586,7 @@ class MainWindow(QMainWindow):
             self.hotkeys.stop()
             self.hotkeys = None
         if on:
-            self.hotkeys = HotkeyThread(DEFAULT_HOTKEYS, self.bridge.hotkey.emit)
+            self.hotkeys = HotkeyThread(build_hotkeys(self.settings.hotkeys), self.bridge.hotkey.emit)
             def check():
                 if self.hotkeys and self.hotkeys.failed:
                     self.log("warn", f"Hotkeys in use by another app: {', '.join(self.hotkeys.failed)}")
@@ -595,6 +595,11 @@ class MainWindow(QMainWindow):
         self.save_settings()
         if not quiet:
             self.toast(f"Global hotkeys {'on' if on else 'off'}", "info")
+
+    def apply_hotkeys(self):
+        """Re-register hotkeys after the bindings change (if they're enabled)."""
+        if self.settings.hotkeys_enabled:
+            self.set_hotkeys(True, quiet=True)
 
     def _on_hotkey(self, name: str):
         if name == "hide_all":
@@ -613,6 +618,11 @@ class MainWindow(QMainWindow):
         self.save_settings()
         self.setWindowFlag(Qt.WindowStaysOnTopHint, on)
         self.show()
+        try:
+            from .browser import set_windows_on_top
+            set_windows_on_top(on)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ periodic UI refresh
     def _tick(self):

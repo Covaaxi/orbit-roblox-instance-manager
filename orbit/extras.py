@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -37,6 +38,7 @@ class Settings:
     fps_cap: int = 30
     labels: dict = field(default_factory=dict)
     afk_excluded: list = field(default_factory=list)
+    hotkeys: dict = field(default_factory=dict)   # action -> spec, e.g. "Ctrl+Alt+F5"
 
     @classmethod
     def load(cls) -> "Settings":
@@ -170,18 +172,92 @@ class HotkeyThread:
             w.user32.PostThreadMessageW(self._tid, self.WM_QUIT, 0, 0)
 
 
-DEFAULT_HOTKEYS = {
-    1: (w.MOD_CONTROL | w.MOD_ALT, ord("H"), "hide_all"),
-    2: (w.MOD_CONTROL | w.MOD_ALT, ord("S"), "show_all"),
-    3: (w.MOD_CONTROL | w.MOD_ALT, ord("I"), "interact"),
-    4: (w.MOD_CONTROL | w.MOD_ALT, ord("R"), "restore"),
-    5: (w.MOD_CONTROL | w.MOD_ALT, ord("A"), "toggle_afk"),
-}
+# action, default shortcut spec, description — the order is the registration order
+HOTKEY_DEFS = [
+    ("hide_all", "Ctrl+Alt+H", "Hide all instances"),
+    ("show_all", "Ctrl+Alt+S", "Show all instances"),
+    ("interact", "Ctrl+Alt+I", "Interact with all now"),
+    ("restore", "Ctrl+Alt+R", "Restore everything to default"),
+    ("toggle_afk", "Ctrl+Alt+A", "Toggle auto interaction"),
+]
 
-HOTKEY_LABELS = {
-    "hide_all": ("Ctrl + Alt + H", "Hide all instances"),
-    "show_all": ("Ctrl + Alt + S", "Show all instances"),
-    "interact": ("Ctrl + Alt + I", "Interact with all now"),
-    "restore": ("Ctrl + Alt + R", "Restore everything to default"),
-    "toggle_afk": ("Ctrl + Alt + A", "Toggle auto interaction"),
+_MODS = [("Ctrl", w.MOD_CONTROL), ("Alt", w.MOD_ALT), ("Shift", w.MOD_SHIFT), ("Win", w.MOD_WIN)]
+_MOD_BY_NAME = {name.lower(): bit for name, bit in _MODS}
+
+_NAMED_VKS = {
+    "SPACE": 0x20, "ENTER": 0x0D, "RETURN": 0x0D, "TAB": 0x09, "ESC": 0x1B, "ESCAPE": 0x1B,
+    "BACKSPACE": 0x08, "INSERT": 0x2D, "DELETE": 0x2E, "DEL": 0x2E, "HOME": 0x24, "END": 0x23,
+    "PAGEUP": 0x21, "PAGEDOWN": 0x22, "UP": 0x26, "DOWN": 0x28, "LEFT": 0x25, "RIGHT": 0x27,
+    "PRINTSCREEN": 0x2C, "PAUSE": 0x13,
 }
+_VK_NAMES = {0x20: "Space", 0x0D: "Enter", 0x09: "Tab", 0x1B: "Esc", 0x08: "Backspace",
+             0x2D: "Insert", 0x2E: "Delete", 0x24: "Home", 0x23: "End", 0x21: "PageUp",
+             0x22: "PageDown", 0x26: "Up", 0x28: "Down", 0x25: "Left", 0x27: "Right",
+             0x2C: "PrintScreen", 0x13: "Pause"}
+
+
+def key_to_vk(token: str) -> int | None:
+    """A single key token ('H', '5', 'F7', 'Space') -> Win32 virtual-key code."""
+    t = token.strip().upper()
+    if len(t) == 1 and (t.isalpha() or t.isdigit()):
+        return ord(t)
+    if re.fullmatch(r"F([1-9]|1[0-9]|2[0-4])", t):
+        return 0x6F + int(t[1:])   # F1 = 0x70 … F24 = 0x87
+    return _NAMED_VKS.get(t)
+
+
+def vk_to_name(vk: int) -> str:
+    if 0x70 <= vk <= 0x87:
+        return f"F{vk - 0x6F}"
+    if vk in _VK_NAMES:
+        return _VK_NAMES[vk]
+    if 0x30 <= vk <= 0x5A:
+        return chr(vk)
+    return f"0x{vk:02X}"
+
+
+def parse_spec(spec: str):
+    """'Ctrl+Alt+F5' -> (modifiers, vk); None if invalid or has no modifier."""
+    if not spec:
+        return None
+    mods, vk = 0, None
+    for part in re.split(r"\s*\+\s*", spec.strip()):
+        if not part:
+            continue
+        bit = _MOD_BY_NAME.get(part.lower())
+        if bit:
+            mods |= bit
+        else:
+            vk = key_to_vk(part)
+    if vk is None or mods == 0:
+        return None
+    return mods, vk
+
+
+def format_spec(mods: int, vk: int) -> str:
+    names = [name for name, bit in _MODS if mods & bit]
+    names.append(vk_to_name(vk))
+    return "+".join(names)
+
+
+def display_spec(spec: str) -> str:
+    """'Ctrl+Alt+F5' -> 'Ctrl + Alt + F5' for showing to the user."""
+    return " + ".join(p for p in re.split(r"\s*\+\s*", spec.strip()) if p)
+
+
+def hotkey_defs(custom: dict | None):
+    """List of (action, spec, description), applying any custom overrides."""
+    custom = custom or {}
+    return [(action, (custom.get(action) or default), desc)
+            for action, default, desc in HOTKEY_DEFS]
+
+
+def build_hotkeys(custom: dict | None) -> dict:
+    """id -> (modifiers, vk, action) for HotkeyThread, from custom + defaults."""
+    custom = custom or {}
+    bindings = {}
+    for hid, (action, default, _desc) in enumerate(HOTKEY_DEFS, start=1):
+        parsed = parse_spec(custom.get(action) or "") or parse_spec(default)
+        if parsed:
+            bindings[hid] = (parsed[0], parsed[1], action)
+    return bindings

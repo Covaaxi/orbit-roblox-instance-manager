@@ -14,11 +14,11 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBo
 
 from .. import win32 as w
 from ..antiafk import ACTIONS
-from ..extras import HOTKEY_LABELS, SETTINGS_FILE, set_fps_cap
+from ..extras import SETTINGS_FILE, display_spec, hotkey_defs, set_fps_cap
 from ..instances import RobloxInstance
 from .theme import AVATAR_COLORS, C, I, LEVEL_COLORS, STATE_COLORS, icon_font
-from .widgets import (Avatar, Card, CountdownRing, FlowGrid, IconButton, Pill, Radar, StatCard,
-                      Toggle, button, hline, icon_label, label)
+from .widgets import (Avatar, Card, CountdownRing, FlowGrid, HotkeyEdit, IconButton, Pill, Radar,
+                      StatCard, Toggle, button, hline, icon_label, label)
 
 if TYPE_CHECKING:
     from .main_window import MainWindow
@@ -883,15 +883,24 @@ class SettingsPage(QWidget):
         t4 = Toggle(s.hotkeys_enabled)
         t4.toggled.connect(app.set_hotkeys)
         hc.lay.addWidget(setting_row("Enable hotkeys", "", t4))
-        for _, (keys, desc) in HOTKEY_LABELS.items():
-            k = QLabel(keys)
-            k.setStyleSheet(f"background: {C['surface2']}; border: 1px solid {C['border_hi']}; border-radius: 6px;"
-                            f"padding: 3px 9px; font-family: Consolas; font-size: 12px; color: {C['text2']};")
-            hc.lay.addWidget(setting_row(desc, "", k))
+        hc.lay.addWidget(label("Click a shortcut, then press a new combination. Function keys (F1–F24) are "
+                               "supported; each shortcut needs at least one of Ctrl / Alt / Shift / Win.",
+                               "SectionHint", wrap=True))
+        self.hotkey_edits: dict[str, HotkeyEdit] = {}
+        for action, spec, desc in hotkey_defs(s.hotkeys):
+            ed = HotkeyEdit(spec, display_spec(spec))
+            ed.setMinimumWidth(180)
+            ed.changed.connect(lambda newspec, a=action: self._set_hotkey(a, newspec))
+            self.hotkey_edits[action] = ed
+            hc.lay.addWidget(setting_row(desc, "", ed))
+        reset = button("Reset to defaults", "ghost", I["undo"])
+        reset.clicked.connect(self._reset_hotkeys)
+        rr = QHBoxLayout(); rr.addStretch(1); rr.addWidget(reset)
+        hc.lay.addLayout(rr)
         lay.addWidget(hc)
 
         ac = Card(padding=22, spacing=8)
-        ac.lay.addWidget(card_header(I["info"], "About Orbit", "Roblox instance manager · v1.0", C["info"]))
+        ac.lay.addWidget(card_header(I["info"], "About Orbit", "Roblox instance manager · v1.1", C["info"]))
         p = label(f"Settings file: {SETTINGS_FILE}", "SectionHint", wrap=True)
         p.setTextInteractionFlags(Qt.TextSelectableByMouse)
         ac.lay.addWidget(p)
@@ -900,6 +909,25 @@ class SettingsPage(QWidget):
                                "SectionHint", wrap=True))
         lay.addWidget(ac)
         lay.addStretch(1)
+
+    def _set_hotkey(self, action: str, spec: str):
+        hk = dict(self.app.settings.hotkeys)
+        hk[action] = spec
+        self.app.settings.hotkeys = hk
+        self.app.save_settings()
+        self.app.apply_hotkeys()
+        self.hotkey_edits[action].set_display(spec, display_spec(spec))
+        self.app.toast(f"Shortcut set to {display_spec(spec)}", "success")
+
+    def _reset_hotkeys(self):
+        self.app.settings.hotkeys = {}
+        self.app.save_settings()
+        self.app.apply_hotkeys()
+        for action, spec, _desc in hotkey_defs({}):
+            ed = self.hotkey_edits.get(action)
+            if ed:
+                ed.set_display(spec, display_spec(spec))
+        self.app.toast("Hotkeys reset to defaults", "info")
 
     def _names(self, v: bool):
         self.app.manager.resolve_usernames = v

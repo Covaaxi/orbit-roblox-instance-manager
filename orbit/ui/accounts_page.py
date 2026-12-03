@@ -7,8 +7,9 @@ import threading
 import time
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QIntValidator, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QMimeData, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QDrag, QFont, QImage, QIntValidator, QPainter, QPainterPath,
+                           QPixmap)
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu,
                                QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QSpinBox,
@@ -122,6 +123,10 @@ class AccountCard(QFrame):
         self.app, self.acc = app, acc
         self.setObjectName("InstanceCard")
         self.setMinimumWidth(340)
+        self.setAcceptDrops(True)       # drag another card onto this one to reorder
+        self._press_pos = None
+        self.setToolTip("Drag to reorder · right-click for more")
+        self.setCursor(Qt.OpenHandCursor)
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 14)
         root.setSpacing(12)
@@ -131,9 +136,16 @@ class AccountCard(QFrame):
         self.avatar = AccountAvatar(acc, 46)
         head.addWidget(self.avatar)
         col = QVBoxLayout(); col.setSpacing(1)
+        namerow = QHBoxLayout(); namerow.setContentsMargins(0, 0, 0, 0); namerow.setSpacing(6)
+        self.pin_badge = icon_label(I["pin"], 13, C["accent"])
+        self.pin_badge.setToolTip("Pinned to top")
+        self.pin_badge.setVisible(False)
         self.name = label(acc.title, "CardTitle")
         self.sub = label(acc.subtitle, "SectionHint")
-        col.addWidget(self.name)
+        namerow.addWidget(self.pin_badge)
+        namerow.addWidget(self.name)
+        namerow.addStretch(1)
+        col.addLayout(namerow)
         subrow = QHBoxLayout(); subrow.setContentsMargins(0, 0, 0, 0); subrow.setSpacing(6)
         subrow.addWidget(self.sub)
         self.group_chip = QLabel()
@@ -183,6 +195,57 @@ class AccountCard(QFrame):
         root.addLayout(acts)
         self.refresh()
 
+    # ------------------------------------------------------------------ drag to reorder
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._press_pos = e.position().toPoint()
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._press_pos is None or not (e.buttons() & Qt.LeftButton):
+            return super().mouseMoveEvent(e)
+        if (e.position().toPoint() - self._press_pos).manhattanLength() < 14:
+            return
+        self._press_pos = None
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData("application/x-orbit-account", self.acc.user_id.encode())
+        drag.setMimeData(mime)
+        pm = self.grab()
+        if pm.width() > 300:
+            pm = pm.scaledToWidth(300, Qt.SmoothTransformation)
+        drag.setPixmap(pm)
+        drag.setHotSpot(pm.rect().center())
+        drag.exec(Qt.MoveAction)
+
+    def _set_drop(self, on: bool):
+        self.setProperty("drop", "true" if on else None)
+        self.style().unpolish(self); self.style().polish(self)
+
+    def dragEnterEvent(self, e):
+        md = e.mimeData()
+        if md.hasFormat("application/x-orbit-account") and \
+                bytes(md.data("application/x-orbit-account")).decode() != self.acc.user_id:
+            e.acceptProposedAction()
+            self._set_drop(True)
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasFormat("application/x-orbit-account"):
+            e.acceptProposedAction()
+
+    def dragLeaveEvent(self, e):
+        self._set_drop(False)
+
+    def dropEvent(self, e):
+        self._set_drop(False)
+        md = e.mimeData()
+        if not md.hasFormat("application/x-orbit-account"):
+            return
+        src = bytes(md.data("application/x-orbit-account")).decode()
+        if src and src != self.acc.user_id:
+            self.app.p_accounts.reorder_before(src, self.acc.user_id)
+            e.acceptProposedAction()
+
     # ------------------------------------------------------------------ actions
     def _launch_menu(self):
         m = QMenu(self)
@@ -215,6 +278,12 @@ class AccountCard(QFrame):
 
     def _more(self, anchor):
         m = QMenu(self)
+        if self.acc.pinned:
+            m.addAction(icon(I["unpin"]), "Unpin", lambda: self._set_pinned(False))
+        else:
+            m.addAction(icon(I["pin"]), "Pin to top", lambda: self._set_pinned(True))
+        m.addAction(icon(I["up"]), "Move to top", self._move_top)
+        m.addSeparator()
         m.addAction("Copy cookie", lambda: (A._copy_clipboard(self.acc.cookie),
                                             self.app.toast("Cookie copied to clipboard", "info")))
         m.addAction("Re-check cookie", self._validate)
@@ -233,6 +302,15 @@ class AccountCard(QFrame):
         m.addSeparator()
         m.addAction("Remove account", self._remove)
         m.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+
+    def _set_pinned(self, pinned: bool):
+        self.app.store.set_pinned(self.acc, pinned)
+        self.app.toast(f"{self.acc.title} {'pinned to top' if pinned else 'unpinned'}", "info")
+        self.app.refresh_accounts_ui()
+
+    def _move_top(self):
+        self.app.store.move_to_top(self.acc)
+        self.app.refresh_accounts_ui()
 
     def _set_group(self, group: str):
         self.app.store.set_group(self.acc, group)
@@ -267,6 +345,7 @@ class AccountCard(QFrame):
         a = self.acc
         self.name.setText(a.title)
         self.sub.setText(a.subtitle)
+        self.pin_badge.setVisible(a.pinned)
         self.group_chip.setText(a.group)
         self.group_chip.setVisible(bool(a.group))
         self.desc.setText(a.description or "No description")
@@ -560,6 +639,7 @@ class AccountsPage(QWidget):
         super().__init__()
         self.app = app
         self.cards: dict[str, AccountCard] = {}
+        self._ordered: list[str] = []
         self.bus = AvatarBus(app.store.web)
         self.bus.ready.connect(self._on_avatar)
 
@@ -671,12 +751,19 @@ class AccountsPage(QWidget):
             if a.user_id not in self.cards:
                 self.cards[a.user_id] = AccountCard(self.app, a)
                 self.bus.request(a.user_id)
-        ordered = [self.cards[a.user_id] for a in accs]
-        self.grid.set_items(ordered)
-        self.grid.setVisible(bool(ordered))
-        self.empty.setVisible(not ordered)
+        self._ordered = [a.user_id for a in accs]
         self._sync_group_filter()
         self._filter()
+
+    def reorder_before(self, src_uid: str, target_uid: str):
+        """Drop src just before target in the overall list, and persist it."""
+        order = [a.user_id for a in self.app.store.all()]
+        if src_uid not in order or target_uid not in order:
+            return
+        order.remove(src_uid)
+        order.insert(order.index(target_uid), src_uid)
+        self.app.store.reorder(order)
+        self.app.refresh_accounts_ui()
 
     def _sync_group_filter(self):
         groups = self.app.store.groups()
@@ -696,13 +783,22 @@ class AccountsPage(QWidget):
     def _filter(self):
         text = self.search.text().lower().strip()
         grp = self.group_filter.currentData()
-        for uid, card in self.cards.items():
+        visible = []
+        for uid in self._ordered:
+            card = self.cards.get(uid)
+            if card is None:
+                continue
             a = card.acc
             hit = not text or text in a.title.lower() or text in a.username.lower() or \
                 text in a.description.lower() or text in a.user_id or text in a.group.lower()
             if grp is not None:
                 hit = hit and (a.group == grp)
-            card.setVisible(hit)
+            if hit:
+                visible.append(card)
+        # only the matching cards occupy the grid, so they reflow to the top-left
+        self.grid.set_items(visible)
+        self.grid.setVisible(bool(visible))
+        self.empty.setVisible(not self.cards)
 
     def _on_avatar(self, uid: str, img):
         card = self.cards.get(uid)

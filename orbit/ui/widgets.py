@@ -492,8 +492,11 @@ class FlowGrid(QWidget):
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
 
     def set_items(self, items: list[QWidget]):
+        new = set(items)
         for w in self.items:
             self.grid.removeWidget(w)
+            if w not in new:
+                w.hide()  # filtered out — don't leave it floating in a gap
         self.items = items
         self._cols = 0
         self._reflow()
@@ -514,3 +517,106 @@ class FlowGrid(QWidget):
         for k, w in enumerate(self.items):
             self.grid.addWidget(w, k // cols, k % cols)
             w.show()
+
+
+# --------------------------------------------------------------------------- hotkey capture
+_QT_NAMED = None
+
+
+def _qt_key_token(key) -> str | None:
+    """Qt key code -> a spec token ('H', '5', 'F7', 'Space'), or None."""
+    global _QT_NAMED
+    if Qt.Key_A <= key <= Qt.Key_Z:
+        return chr(ord("A") + (key - Qt.Key_A))
+    if Qt.Key_0 <= key <= Qt.Key_9:
+        return chr(ord("0") + (key - Qt.Key_0))
+    if Qt.Key_F1 <= key <= Qt.Key_F24:
+        return f"F{1 + key - Qt.Key_F1}"
+    if _QT_NAMED is None:
+        _QT_NAMED = {
+            Qt.Key_Space: "Space", Qt.Key_Return: "Enter", Qt.Key_Enter: "Enter",
+            Qt.Key_Tab: "Tab", Qt.Key_Insert: "Insert", Qt.Key_Delete: "Delete",
+            Qt.Key_Home: "Home", Qt.Key_End: "End", Qt.Key_PageUp: "PageUp",
+            Qt.Key_PageDown: "PageDown", Qt.Key_Up: "Up", Qt.Key_Down: "Down",
+            Qt.Key_Left: "Left", Qt.Key_Right: "Right",
+        }
+    return _QT_NAMED.get(key)
+
+
+class HotkeyEdit(QPushButton):
+    """Click, then press a combination to rebind a global hotkey.
+
+    Needs at least one modifier (Ctrl / Alt / Shift / Win) and supports letters,
+    digits and the Function keys F1–F24.
+    """
+    changed = Signal(str)  # new spec, e.g. "Ctrl+Alt+F5"
+
+    _BASE = (f"QPushButton#HotkeyEdit {{ background: {C['surface2']}; "
+             f"border: 1px solid {C['border_hi']}; border-radius: 6px; padding: 4px 12px; "
+             f"font-family: Consolas; font-size: 12px; color: {C['text2']}; }}"
+             f"QPushButton#HotkeyEdit:hover {{ border-color: {C['accent']}; color: {C['text']}; }}")
+    _CAPTURING = (f"QPushButton#HotkeyEdit {{ background: rgba(124,92,255,0.18); "
+                  f"border: 1px solid {C['accent']}; border-radius: 6px; padding: 4px 12px; "
+                  f"font-family: Consolas; font-size: 12px; color: {C['text']}; }}")
+
+    def __init__(self, spec: str, display: str):
+        super().__init__(display)
+        self.setObjectName("HotkeyEdit")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setStyleSheet(self._BASE)
+        self._spec = spec
+        self._display = display
+        self._capturing = False
+        self.clicked.connect(self._start)
+
+    def set_display(self, spec: str, display: str):
+        self._spec, self._display = spec, display
+        self.setText(display)
+
+    def _start(self):
+        if self._capturing:
+            return
+        self._capturing = True
+        self.setText("Press a shortcut…  (Esc)")
+        self.setStyleSheet(self._CAPTURING)
+        self.grabKeyboard()
+
+    def _stop(self):
+        self._capturing = False
+        self.releaseKeyboard()
+        self.setStyleSheet(self._BASE)
+        self.setText(self._display)
+
+    def keyPressEvent(self, e):
+        if not self._capturing:
+            return super().keyPressEvent(e)
+        key = e.key()
+        if key in (Qt.Key_Control, Qt.Key_Alt, Qt.Key_Shift, Qt.Key_Meta, Qt.Key_AltGr):
+            return  # a bare modifier — wait for the real key
+        if key == Qt.Key_Escape:
+            self._stop()
+            return
+        token = _qt_key_token(key)
+        mods = e.modifiers()
+        parts = []
+        if mods & Qt.ControlModifier:
+            parts.append("Ctrl")
+        if mods & Qt.AltModifier:
+            parts.append("Alt")
+        if mods & Qt.ShiftModifier:
+            parts.append("Shift")
+        if mods & Qt.MetaModifier:
+            parts.append("Win")
+        if token and parts:
+            spec = "+".join(parts + [token])
+            self._stop()
+            self.changed.emit(spec)
+        else:
+            # invalid (e.g. no modifier) — flash back without changing anything
+            self._stop()
+
+    def focusOutEvent(self, e):
+        if self._capturing:
+            self._stop()
+        super().focusOutEvent(e)

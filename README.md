@@ -99,12 +99,13 @@ Store accounts locally and launch any of them signed-in — straight into a plac
 - **Launch signed-in** as any account with an authentication ticket — no logging in and out.
 - **Join anything** — by Place ID, by Place + Job ID (a specific server), or by private-server link. **Rejoin** the last game per account.
 - **Groups** — sort accounts into folders (Mains, Farm, Trading…) with a group chip on each card and a group filter, built for big lists.
+- **Your own order** — drag cards to arrange them, **pin** the ones you use most to the top, or “Move to top” from the menu. Filtering by group reflows the rest to fill the gap.
 - **Live status** — see which accounts are Online, In game (with the game name), or running on this PC.
 - **Built-in browser** — open any account signed-in inside Orbit's own browser window, each with its own isolated profile, so several accounts stay logged in at once.
 - **Aliases, descriptions & export** (JSON, CSV, cookies, or `username:password`).
 
 ### ⚡ Power tools
-Multi-instance unlock · FPS cap · process priority · efficiency mode · memory trim · global hotkeys · tray icon · always-on-top · activity log with export.
+Multi-instance unlock · FPS cap · process priority · efficiency mode · memory trim · **customizable global hotkeys** (rebind to any combo, Function keys F1–F24 included) · tray icon · always-on-top (the built-in browser follows it too) · activity log with export.
 
 <br>
 

@@ -109,6 +109,9 @@ class BrowserWindow(QMainWindow):
         self.setWindowTitle(f"Orbit — {title}")
         self.resize(1180, 820)
         self.setStyleSheet(app.styleSheet())
+        # mirror the main window's "always on top" preference
+        if getattr(getattr(app, "settings", None), "always_on_top", False):
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
 
         # keep a reference: an off-the-record profile is GC'd otherwise
         self._profile = _profile(profile_key or "_scratch", persistent=persistent)
@@ -191,6 +194,17 @@ class BrowserWindow(QMainWindow):
             return
         self._captured = True
         self._on_cookie(value)
+
+
+def set_windows_on_top(on: bool) -> None:
+    """Keep every open in-app browser above (or not) other windows, following
+    Orbit's 'always on top' setting."""
+    for win in list(_WINDOWS):
+        try:
+            win.setWindowFlag(Qt.WindowStaysOnTopHint, on)
+            win.show()  # re-applying the flag needs a re-show
+        except Exception:
+            pass
 
 
 def open_account(app, acc) -> "BrowserWindow":
