@@ -1,0 +1,101 @@
+{
+  "color": {
+    "bg": {
+      "$value": "#0A0C11",
+      "$type": "color"
+    },
+    "sidebar": {
+      "$value": "#0E1117",
+      "$type": "color"
+    },
+    "surface": {
+      "$value": "#141821",
+      "$type": "color"
+    },
+    "surface2": {
+      "$value": "#1A1F2B",
+      "$type": "color"
+    },
+    "surface3": {
+      "$value": "#212736",
+      "$type": "color"
+    },
+    "border": {
+      "$value": "#262D3C",
+      "$type": "color"
+    },
+    "border_hi": {
+      "$value": "#343D52",
+      "$type": "color"
+    },
+    "text": {
+      "$value": "#E9ECF4",
+      "$type": "color"
+    },
+    "text2": {
+      "$value": "#B4BCCD",
+      "$type": "color"
+    },
+    "muted": {
+      "$value": "#7D869A",
+      "$type": "color"
+    },
+    "accent": {
+      "$value": "#7C5CFF",
+      "$type": "color"
+    },
+    "accent_hi": {
+      "$value": "#9479FF",
+      "$type": "color"
+    },
+    "accent2": {
+      "$value": "#22D3EE",
+      "$type": "color"
+    },
+    "success": {
+      "$value": "#34D399",
+      "$type": "color"
+    },
+    "warn": {
+      "$value": "#FBBF24",
+      "$type": "color"
+    },
+    "danger": {
+      "$value": "#F87171",
+      "$type": "color"
+    },
+    "info": {
+      "$value": "#60A5FA",
+      "$type": "color"
+    }
+  },
+  "radius": {
+    "sm": {
+      "$value": "8px",
+      "$type": "dimension"
+    },
+    "md": {
+      "$value": "12px",
+      "$type": "dimension"
+    },
+    "lg": {
+      "$value": "16px",
+      "$type": "dimension"
+    },
+    "xl": {
+      "$value": "20px",
+      "$type": "dimension"
+    }
+  },
+  "font": {
+    "ui": {
+      "$value": "Segoe UI Variable Text"
+    },
+    "display": {
+      "$value": "Segoe UI Variable Display"
+    },
+    "icons": {
+      "$value": "Segoe Fluent Icons"
+    }
+  }
+}

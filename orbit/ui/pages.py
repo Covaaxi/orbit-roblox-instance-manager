@@ -1,0 +1,906 @@
+"""The five pages of the app plus the instance card."""
+from __future__ import annotations
+
+import time
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QIntValidator
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
+                               QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar,
+                               QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
+                               QVBoxLayout, QWidget)
+
+from .. import win32 as w
+from ..antiafk import ACTIONS
+from ..extras import HOTKEY_LABELS, SETTINGS_FILE, set_fps_cap
+from ..instances import RobloxInstance
+from .theme import AVATAR_COLORS, C, I, LEVEL_COLORS, STATE_COLORS, icon_font
+from .widgets import (Avatar, Card, CountdownRing, FlowGrid, IconButton, Pill, Radar, StatCard,
+                      Toggle, button, hline, icon_label, label)
+
+if TYPE_CHECKING:
+    from .main_window import MainWindow
+
+
+# --------------------------------------------------------------------------- helpers
+def fmt_ago(ts: float | None) -> str:
+    if not ts:
+        return "never"
+    s = int(time.time() - ts)
+    if s < 5:
+        return "just now"
+    if s < 60:
+        return f"{s}s ago"
+    if s < 3600:
+        return f"{s // 60}m ago"
+    return f"{s // 3600}h {s % 3600 // 60}m ago"
+
+
+def fmt_dur(s: float) -> str:
+    s = int(s)
+    if s < 3600:
+        return f"{s // 60}m {s % 60:02d}s"
+    return f"{s // 3600}h {s % 3600 // 60:02d}m"
+
+
+def fmt_clock(s: float) -> str:
+    s = int(round(s))
+    return f"{s // 60:02d}:{s % 60:02d}"
+
+
+def page_header(title: str, subtitle: str, right: QWidget | None = None) -> QWidget:
+    wdg = QWidget()
+    lay = QHBoxLayout(wdg)
+    lay.setContentsMargins(0, 0, 0, 0)
+    col = QVBoxLayout()
+    col.setSpacing(2)
+    col.addWidget(label(title, "PageTitle"))
+    col.addWidget(label(subtitle, "PageSubtitle"))
+    lay.addLayout(col, 1)
+    if right:
+        lay.addWidget(right, 0, Qt.AlignBottom)
+    return wdg
+
+
+def scroll_page() -> tuple[QScrollArea, QVBoxLayout]:
+    sa = QScrollArea()
+    sa.setWidgetResizable(True)
+    sa.setFrameShape(QFrame.NoFrame)
+    inner = QWidget()
+    lay = QVBoxLayout(inner)
+    lay.setContentsMargins(32, 28, 32, 32)
+    lay.setSpacing(18)
+    sa.setWidget(inner)
+    return sa, lay
+
+
+def setting_row(title: str, hint: str, control: QWidget) -> QWidget:
+    row = QWidget()
+    lay = QHBoxLayout(row)
+    lay.setContentsMargins(0, 4, 0, 4)
+    lay.setSpacing(16)
+    col = QVBoxLayout()
+    col.setSpacing(2)
+    col.addWidget(label(title, "SectionTitle"))
+    if hint:
+        col.addWidget(label(hint, "SectionHint", wrap=True))
+    lay.addLayout(col, 1)
+    lay.addWidget(control, 0, Qt.AlignVCenter)
+    return row
+
+
+def card_header(glyph: str, title: str, hint: str = "", color: str = C["accent"]) -> QWidget:
+    wdg = QWidget()
+    lay = QHBoxLayout(wdg)
+    lay.setContentsMargins(0, 0, 0, 4)
+    lay.setSpacing(12)
+    ic = icon_label(glyph, 16, color)
+    ic.setFixedSize(34, 34)
+    ic.setAlignment(Qt.AlignCenter)
+    c = QColor(color)
+    ic.setStyleSheet(ic.styleSheet() + f"background: rgba({c.red()},{c.green()},{c.blue()},0.14); border-radius: 10px;")
+    lay.addWidget(ic)
+    col = QVBoxLayout()
+    col.setSpacing(1)
+    col.addWidget(label(title, "CardTitle"))
+    if hint:
+        col.addWidget(label(hint, "SectionHint", wrap=True))
+    lay.addLayout(col, 1)
+    return wdg
+
+
+# =========================================================================== instance card
+class InstanceCard(QFrame):
+    def __init__(self, app: "MainWindow", inst: RobloxInstance):
+        super().__init__()
+        self.app, self.inst = app, inst
+        self.setObjectName("InstanceCard")
+        self.setMinimumWidth(330)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 16, 16, 14)
+        root.setSpacing(12)
+
+        # header -----------------------------------------------------------
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        color = AVATAR_COLORS[(inst.index - 1) % len(AVATAR_COLORS)]
+        self.avatar = Avatar(str(inst.index), color, 42)
+        head.addWidget(self.avatar)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        self.name = label("", "CardTitle")
+        self.name.setToolTip("Double-click to rename")
+        self.sub = label("", "SectionHint")
+        col.addWidget(self.name)
+        col.addWidget(self.sub)
+        head.addLayout(col, 1)
+        self.pill = Pill()
+        head.addWidget(self.pill, 0, Qt.AlignTop)
+        root.addLayout(head)
+
+        # metrics ----------------------------------------------------------
+        inset = QFrame()
+        inset.setObjectName("Inset")
+        g = QGridLayout(inset)
+        g.setContentsMargins(12, 10, 12, 10)
+        g.setHorizontalSpacing(8)
+        g.setVerticalSpacing(2)
+        self.m = {}
+        for c, (key, title) in enumerate([("cpu", "CPU"), ("mem", "MEMORY"), ("res", "RESOLUTION"), ("up", "UPTIME")]):
+            g.addWidget(label(title, "MetricLabel"), 0, c)
+            v = label("–", "Metric")
+            g.addWidget(v, 1, c)
+            self.m[key] = v
+        root.addWidget(inset)
+
+        # anti-afk strip -----------------------------------------------------
+        afk = QHBoxLayout()
+        afk.setSpacing(10)
+        afk.addWidget(icon_label(I["timer"], 13, C["muted"]))
+        self.afk_text = label("", "SectionHint")
+        afk.addWidget(self.afk_text, 1)
+        afk.addWidget(label("Anti-AFK", "SectionHint"))
+        self.afk_toggle = Toggle(inst.include_afk, 36, 20)
+        self.afk_toggle.toggled.connect(self._afk_toggled)
+        afk.addWidget(self.afk_toggle)
+        root.addLayout(afk)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setRange(0, 1000)
+        self.bar.setFixedHeight(4)
+        root.addWidget(self.bar)
+
+        # actions ------------------------------------------------------------
+        acts = QHBoxLayout()
+        acts.setSpacing(6)
+        poke = button("Interact", "primary", I["touch"], "Focus this instance and send the anti-AFK input now")
+        poke.setFixedHeight(32)
+        poke.clicked.connect(lambda: self.app.interact([self.inst]))
+        acts.addWidget(poke)
+        acts.addStretch(1)
+        self.btn_vis = IconButton(I["hide"], "Hide window")
+        self.btn_vis.clicked.connect(self._toggle_vis)
+        mk = [
+            (I["focus"], "Bring to front", lambda: self.app.act("focus", [self.inst])),
+            (I["min"], "Minimize", lambda: self.app.act("minimize", [self.inst])),
+            (I["max"], "Maximize", lambda: self.app.act("maximize", [self.inst])),
+            (I["pixel"], "Shrink to 1×1 pixel", lambda: self.app.act("tiny", [self.inst])),
+        ]
+        acts.addWidget(self.btn_vis)
+        for glyph, tip, fn in mk:
+            b = IconButton(glyph, tip)
+            b.clicked.connect(fn)
+            acts.addWidget(b)
+        self.btn_render = IconButton(I["leaf"], "Disable 3D rendering (render saver)", checkable=True)
+        self.btn_render.clicked.connect(lambda on: self.app.act("render_on" if on else "render_off", [self.inst]))
+        acts.addWidget(self.btn_render)
+        more = IconButton(I["more"], "More")
+        more.clicked.connect(lambda: self._menu(more))
+        acts.addWidget(more)
+        root.addLayout(acts)
+        self.refresh()
+
+    # ------------------------------------------------------------------ events
+    def mouseDoubleClickEvent(self, e):
+        self._rename()
+
+    def _rename(self):
+        text, ok = QInputDialog.getText(self, "Rename instance", "Label (leave empty to use the Roblox username):",
+                                        text=self.inst.label)
+        if ok:
+            self.app.manager.set_label(self.inst, text)
+            self.app.save_settings()
+            self.refresh()
+
+    def _afk_toggled(self, on: bool):
+        self.app.manager.set_include_afk(self.inst, on)
+        self.app.save_settings()
+        self.app.log("info", f"{self.inst.display_name} {'included in' if on else 'excluded from'} anti-AFK")
+
+    def _toggle_vis(self):
+        hidden = self.inst.hidden or not w.is_visible(self.inst.hwnd)
+        self.app.act("show" if hidden else "hide", [self.inst])
+
+    def _menu(self, anchor: QWidget):
+        m = QMenu(self)
+        m.addAction("Set resolution…", self._set_res)
+        m.addAction("Rename…", self._rename)
+        m.addAction("Restore window", lambda: self.app.act("restore_window", [self.inst]))
+        m.addSeparator()
+        m.addAction("Efficiency mode on", lambda: self.app.act("eco_on", [self.inst]))
+        m.addAction("Efficiency mode off", lambda: self.app.act("eco_off", [self.inst]))
+        m.addAction("Trim memory", lambda: self.app.act("trim", [self.inst]))
+        m.addSeparator()
+        m.addAction("Return to default", lambda: self.app.act("defaults", [self.inst]))
+        m.addAction("Close Roblox client", lambda: self.app.kill([self.inst]))
+        m.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+
+    def _set_res(self):
+        cw, ch = self.inst.resolution
+        text, ok = QInputDialog.getText(self, "Set resolution", "Render size as WIDTHxHEIGHT:",
+                                        text=f"{cw}x{ch}")
+        if ok:
+            try:
+                a, b = text.lower().replace("×", "x").replace(" ", "").split("x")[:2]
+                self.app.manager.set_resolution(int(a), int(b), [self.inst])
+                self.app.toast(f"{self.inst.display_name} → {int(a)}×{int(b)}", "success")
+            except ValueError:
+                self.app.toast("Use the format 1280x720", "warn")
+
+    # ------------------------------------------------------------------ refresh
+    def refresh(self):
+        i = self.inst
+        self.name.setText(i.display_name)
+        bits = []
+        if i.game_name:
+            bits.append(i.game_name)
+        elif i.place_id:
+            bits.append(f"Place {i.place_id}")
+        bits.append(f"PID {i.pid}")
+        self.sub.setText("  ·  ".join(bits))
+        self.avatar.set((i.display_name[:1] or "?").upper() if (i.label or i.username) else str(i.index),
+                        self.avatar.color)
+        if not w.is_window(i.hwnd):
+            return
+        state = i.state
+        self.pill.set(state, STATE_COLORS.get(state, C["muted"]))
+        self.m["cpu"].setText(f"{i.cpu:.1f}%")
+        self.m["mem"].setText(f"{i.mem_mb:,.0f} MB")
+        rw, rh = i.resolution
+        self.m["res"].setText(f"{rw}×{rh}")
+        self.m["up"].setText(fmt_dur(i.uptime))
+        hidden = state == "Hidden"
+        self.btn_vis.setText(I["eye"] if hidden else I["hide"])
+        self.btn_vis.setToolTip("Show window" if hidden else "Hide window")
+        self.btn_render.blockSignals(True)
+        self.btn_render.setChecked(i.render_saver)
+        self.btn_render.blockSignals(False)
+        if self.afk_toggle.isChecked() != i.include_afk:
+            self.afk_toggle.setCheckedSilently(i.include_afk)
+
+        eng = self.app.engine
+        left = eng.seconds_left()
+        txt = f"Last interaction {fmt_ago(i.last_interaction)}"
+        if i.interactions:
+            txt += f" · {i.interactions}×"
+        if i.last_error:
+            txt = f"⚠ {i.last_error}"
+        self.afk_text.setText(txt)
+        if left is not None and i.include_afk:
+            total = eng.interval_min * 60
+            self.bar.setValue(int(1000 * (1 - left / total)) if total else 0)
+        else:
+            self.bar.setValue(0)
+
+
+# =========================================================================== instances page
+class InstancesPage(QWidget):
+    def __init__(self, app: "MainWindow"):
+        super().__init__()
+        self.app = app
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        sa, lay = scroll_page()
+        outer.addWidget(sa)
+
+        scan = button("Rescan", "ghost", I["refresh"], "Look for Roblox clients now")
+        scan.clicked.connect(app.rescan)
+        lay.addWidget(page_header("Instances", "Every Roblox client on this PC, found automatically.", scan))
+
+        # stats ------------------------------------------------------------
+        stats = QHBoxLayout()
+        stats.setSpacing(14)
+        self.s_count = StatCard(I["game"], "Instances", C["accent"])
+        self.s_afk = StatCard(I["timer"], "Next interaction", C["accent2"])
+        self.s_mem = StatCard(I["memory"], "Memory in use", C["warn"])
+        self.s_pokes = StatCard(I["touch"], "Interactions", C["success"])
+        for s in (self.s_count, self.s_afk, self.s_mem, self.s_pokes):
+            stats.addWidget(s, 1)
+        lay.addLayout(stats)
+
+        # bulk actions -------------------------------------------------------
+        bulk = Card(padding=16, spacing=14)
+        r1 = QHBoxLayout()
+        r1.setSpacing(8)
+        r1.addWidget(label("ALL INSTANCES", "MetricLabel"))
+        r1.addStretch(1)
+        for text, glyph, key, tip in [
+            ("Show", I["eye"], "show", "Show every hidden instance"),
+            ("Hide", I["hide"], "hide", "Hide every instance from the screen and taskbar"),
+            ("Minimize", I["min"], "minimize", "Minimize every instance"),
+            ("Maximize", I["max"], "maximize", "Maximize every instance"),
+            ("Tile", I["tiles"], "tile", "Arrange every instance in a grid"),
+            ("Cascade", I["cascade"], "cascade", "Stack every instance at 800×600"),
+        ]:
+            b = button(text, None, glyph, tip)
+            b.clicked.connect(lambda _=False, k=key: app.act(k))
+            r1.addWidget(b)
+        bulk.lay.addLayout(r1)
+        bulk.lay.addWidget(hline())
+
+        r2 = QHBoxLayout()
+        r2.setSpacing(8)
+        r2.addWidget(icon_label(I["resize"], 14, C["muted"]))
+        r2.addWidget(label("Resolution", "SectionTitle"))
+        r2.addSpacing(6)
+        s = app.settings
+        self.res_w = QLineEdit(str(s.res_width))
+        self.res_h = QLineEdit(str(s.res_height))
+        for e in (self.res_w, self.res_h):
+            e.setValidator(QIntValidator(1, 10000))
+            e.setFixedWidth(74)
+            e.setAlignment(Qt.AlignCenter)
+        r2.addWidget(self.res_w)
+        r2.addWidget(label("×", "Muted"))
+        r2.addWidget(self.res_h)
+        self.presets = QComboBox()
+        self.presets.addItems(["Presets", "640 × 480", "800 × 600", "1024 × 576", "1280 × 720",
+                               "1600 × 900", "1920 × 1080", "320 × 240", "1 × 1"])
+        self.presets.currentIndexChanged.connect(self._preset)
+        r2.addWidget(self.presets)
+        apply_res = button("Apply to all", "primary", I["check"])
+        apply_res.clicked.connect(self._apply_res)
+        r2.addWidget(apply_res)
+        r2.addStretch(1)
+        tiny = button("1×1 all", None, I["pixel"], "Shrink every instance to a borderless 1×1 pixel window")
+        tiny.clicked.connect(lambda: app.act("tiny"))
+        r2.addWidget(tiny)
+        rd = button("Return all to default", "danger", I["undo"],
+                    "Undo every change Orbit made: size, position, visibility, priority, efficiency")
+        rd.clicked.connect(lambda: app.act("defaults"))
+        r2.addWidget(rd)
+        bulk.lay.addLayout(r2)
+        lay.addWidget(bulk)
+
+        # grid / empty state -------------------------------------------------------
+        self.grid = FlowGrid(360, 14)
+        lay.addWidget(self.grid)
+        self.empty = Card(padding=40, spacing=10)
+        self.empty.lay.setAlignment(Qt.AlignCenter)
+        radar = Radar(130)
+        self.empty.lay.addWidget(radar, 0, Qt.AlignHCenter)
+        t = label("Searching for Roblox…", "CardTitle")
+        t.setAlignment(Qt.AlignCenter)
+        h = label("Open Roblox and join any experience – it will appear here within a couple of seconds.",
+                  "SectionHint", wrap=True)
+        h.setAlignment(Qt.AlignCenter)
+        self.empty.lay.addWidget(t)
+        self.empty.lay.addWidget(h)
+        lay.addWidget(self.empty)
+        lay.addStretch(1)
+
+    def _preset(self, idx: int):
+        if idx <= 0:
+            return
+        a, b = self.presets.currentText().replace(" ", "").split("×")
+        self.res_w.setText(a)
+        self.res_h.setText(b)
+        self.presets.setCurrentIndex(0)
+
+    def _apply_res(self):
+        try:
+            wd, ht = int(self.res_w.text()), int(self.res_h.text())
+        except ValueError:
+            self.app.toast("Enter a width and height", "warn")
+            return
+        self.app.settings.res_width, self.app.settings.res_height = wd, ht
+        self.app.save_settings()
+        if wd == 1 and ht == 1:
+            self.app.act("tiny")
+        else:
+            self.app.act("resolution", None, wd, ht)
+
+    def set_cards(self, cards: list[InstanceCard]):
+        self.grid.set_items(cards)
+        self.grid.setVisible(bool(cards))
+        self.empty.setVisible(not cards)
+
+    def tick(self):
+        insts = self.app.manager.all()
+        self.s_count.set(str(len(insts)), f"{sum(1 for i in insts if i.state == 'Hidden')} hidden  ·  "
+                                          f"{sum(1 for i in insts if i.render_saver)} render-saving")
+        left = self.app.engine.seconds_left()
+        if self.app.engine.running_now:
+            self.s_afk.set("Now", "interacting…")
+        elif left is None:
+            self.s_afk.set("Off", "auto interaction paused")
+        else:
+            self.s_afk.set(fmt_clock(left), f"every {self.app.engine.interval_min:g} min")
+        mem = sum(i.mem_mb for i in insts)
+        self.s_mem.set(f"{mem / 1024:.1f} GB" if mem > 1024 else f"{mem:.0f} MB",
+                       f"{sum(i.cpu for i in insts):.1f}% CPU total")
+        self.s_pokes.set(str(sum(i.interactions for i in insts)), f"{self.app.engine.cycles} cycles this session")
+
+
+# =========================================================================== anti-afk page
+class AfkPage(QWidget):
+    def __init__(self, app: "MainWindow"):
+        super().__init__()
+        self.app = app
+        eng = app.engine
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        sa, lay = scroll_page()
+        outer.addWidget(sa)
+        lay.addWidget(page_header("Anti-AFK", "Roblox disconnects idle players after 20 minutes. Orbit keeps every "
+                                              "instance active by briefly focusing it and sending an input."))
+
+        top = QHBoxLayout()
+        top.setSpacing(18)
+
+        # left: timer card -----------------------------------------------------------
+        tc = Card(padding=24, spacing=16)
+        tc.setMinimumWidth(340)
+        tc.lay.setAlignment(Qt.AlignHCenter)
+        self.ring = CountdownRing(230)
+        tc.lay.addWidget(self.ring, 0, Qt.AlignHCenter)
+        tr = QHBoxLayout()
+        tr.addWidget(label("Auto interaction", "SectionTitle"))
+        tr.addStretch(1)
+        self.toggle = Toggle(eng.enabled)
+        self.toggle.toggled.connect(app.set_afk_enabled)
+        tr.addWidget(self.toggle)
+        tc.lay.addLayout(tr)
+        br = QHBoxLayout()
+        now = button("Interact now", "primary", I["touch"], "Manually interact with every included instance")
+        now.clicked.connect(lambda: app.interact(None))
+        br.addWidget(now, 1)
+        reset = button("Reset timer", None, I["refresh"])
+        reset.clicked.connect(self._reset)
+        br.addWidget(reset, 1)
+        tc.lay.addLayout(br)
+        self.status = label("", "SectionHint", wrap=True)
+        self.status.setAlignment(Qt.AlignCenter)
+        tc.lay.addWidget(self.status)
+        tc.lay.addStretch(1)
+        top.addWidget(tc, 0)
+
+        # right: settings --------------------------------------------------------------
+        sc = Card(padding=22, spacing=10)
+        sc.lay.addWidget(card_header(I["settings"], "Schedule & input", "How often and how Orbit interacts."))
+        iv = QHBoxLayout()
+        iv.setSpacing(6)
+        self.interval = QDoubleSpinBox()
+        self.interval.setRange(0.25, 19.5)
+        self.interval.setDecimals(1)
+        self.interval.setSingleStep(0.5)
+        self.interval.setSuffix(" min")
+        self.interval.setValue(eng.interval_min)
+        self.interval.setFixedWidth(100)
+        self.interval.valueChanged.connect(self._interval)
+        iv.addWidget(self.interval)
+        self.chips = QButtonGroup(self)
+        for m in (5, 10, 15, 18):
+            c = button(f"{m}m", "chip")
+            c.setCheckable(True)
+            c.setChecked(abs(eng.interval_min - m) < 0.01)
+            c.clicked.connect(lambda _=False, v=m: self.interval.setValue(v))
+            self.chips.addButton(c)
+            iv.addWidget(c)
+        ivw = QWidget()
+        ivw.setLayout(iv)
+        iv.setContentsMargins(0, 0, 0, 0)
+        sc.lay.addWidget(setting_row("Interval", "Default 10 minutes. Stay under 20 to avoid the idle kick.", ivw))
+
+        jit = QHBoxLayout()
+        self.jitter = QSlider(Qt.Horizontal)
+        self.jitter.setRange(0, 120)
+        self.jitter.setValue(int(eng.jitter_sec))
+        self.jitter.setFixedWidth(160)
+        self.jitter_lbl = label(f"±{int(eng.jitter_sec)}s", "Metric")
+        self.jitter_lbl.setFixedWidth(44)
+        self.jitter.valueChanged.connect(self._jitter)
+        jit.addWidget(self.jitter)
+        jit.addWidget(self.jitter_lbl)
+        jw = QWidget()
+        jw.setLayout(jit)
+        jit.setContentsMargins(0, 0, 0, 0)
+        sc.lay.addWidget(setting_row("Random jitter", "Varies each interval slightly so timing isn't robotic.", jw))
+        sc.lay.addWidget(hline())
+
+        sc.lay.addWidget(label("INPUT", "MetricLabel"))
+        self.action_btns = QButtonGroup(self)
+        ag = QGridLayout()
+        ag.setSpacing(8)
+        for k, (key, (title, desc)) in enumerate(ACTIONS.items()):
+            b = QPushButton(f"{title}\n{desc}")
+            b.setCheckable(True)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setProperty("variant", "chip")
+            b.setStyleSheet("text-align: left; padding: 8px 12px; min-height: 44px; border-radius: 10px;")
+            b.setChecked(eng.action == key)
+            b.clicked.connect(lambda _=False, kk=key: self._action(kk))
+            self.action_btns.addButton(b)
+            ag.addWidget(b, k // 2, k % 2)
+        sc.lay.addLayout(ag)
+        self.custom = QLineEdit(eng.custom_key)
+        self.custom.setPlaceholderText("e.g. space, e, shift")
+        self.custom.setFixedWidth(150)
+        self.custom.editingFinished.connect(self._custom)
+        sc.lay.addWidget(setting_row("Custom key", "Used when “Custom key” is selected.", self.custom))
+        sc.lay.addWidget(hline())
+
+        self.chk_idle = Toggle(eng.wait_for_user_idle)
+        self.chk_idle.toggled.connect(lambda v: self._set("wait_for_user_idle", "afk_wait_user_idle", v))
+        sc.lay.addWidget(setting_row("Wait while I'm typing", "Delays scheduled interactions until you've stopped "
+                                                            "using the keyboard/mouse for a moment.", self.chk_idle))
+        self.chk_stealth = Toggle(eng.stealth)
+        self.chk_stealth.toggled.connect(lambda v: self._set("stealth", "afk_stealth", v))
+        sc.lay.addWidget(setting_row("Stealth for hidden windows", "Hidden instances are shown off-screen during "
+                                                                  "the interaction, so nothing flashes.", self.chk_stealth))
+        self.chk_focus = Toggle(eng.restore_focus)
+        self.chk_focus.toggled.connect(lambda v: self._set("restore_focus", "afk_restore_focus", v))
+        sc.lay.addWidget(setting_row("Give focus back", "Returns focus to the window you were using afterwards.",
+                                     self.chk_focus))
+        top.addWidget(sc, 1)
+        lay.addLayout(top)
+
+        # per-instance list -------------------------------------------------------------
+        lc = Card(padding=20, spacing=6)
+        lc.lay.addWidget(card_header(I["game"], "Per-instance", "Choose which instances are kept active.",
+                                     C["accent2"]))
+        self.rows_host = QVBoxLayout()
+        self.rows_host.setSpacing(0)
+        lc.lay.addLayout(self.rows_host)
+        lay.addWidget(lc)
+        lay.addStretch(1)
+        self._rows: dict[int, tuple[QWidget, QLabel, QLabel, Toggle]] = {}
+
+    # ------------------------------------------------------------------ handlers
+    def _reset(self):
+        self.app.engine.set_interval(self.app.engine.interval_min)
+        self.app.toast("Timer reset", "info")
+
+    def _interval(self, v: float):
+        self.app.engine.set_interval(v)
+        self.app.settings.afk_interval_min = v
+        self.app.save_settings()
+        for b in self.chips.buttons():
+            b.setChecked(b.text() == f"{v:g}m")
+
+    def _jitter(self, v: int):
+        self.app.engine.jitter_sec = v
+        self.jitter_lbl.setText(f"±{v}s")
+        self.app.settings.afk_jitter_sec = v
+        self.app.save_settings()
+
+    def _action(self, key: str):
+        self.app.engine.action = key
+        self.app.settings.afk_action = key
+        self.app.save_settings()
+
+    def _custom(self):
+        self.app.engine.custom_key = self.custom.text().strip() or "space"
+        self.app.settings.afk_custom_key = self.app.engine.custom_key
+        self.app.save_settings()
+
+    def _set(self, attr: str, setting: str, v: bool):
+        setattr(self.app.engine, attr, v)
+        setattr(self.app.settings, setting, v)
+        self.app.save_settings()
+
+    # ------------------------------------------------------------------ live
+    def rebuild_rows(self):
+        insts = self.app.manager.all()
+        pids = {i.pid for i in insts}
+        for pid in list(self._rows):
+            if pid not in pids:
+                self._rows.pop(pid)[0].deleteLater()
+        for i in insts:
+            if i.pid in self._rows:
+                continue
+            row = QWidget()
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(4, 10, 4, 10)
+            rl.setSpacing(14)
+            av = Avatar(str(i.index), AVATAR_COLORS[(i.index - 1) % len(AVATAR_COLORS)], 30)
+            rl.addWidget(av)
+            name = label(i.display_name, "SectionTitle")
+            rl.addWidget(name, 1)
+            info = label("", "SectionHint")
+            rl.addWidget(info)
+            poke = IconButton(I["touch"], "Interact with this instance now")
+            poke.clicked.connect(lambda _=False, inst=i: self.app.interact([inst]))
+            rl.addWidget(poke)
+            tg = Toggle(i.include_afk, 36, 20)
+            tg.toggled.connect(lambda v, inst=i: (self.app.manager.set_include_afk(inst, v), self.app.save_settings()))
+            rl.addWidget(tg)
+            self.rows_host.addWidget(row)
+            self._rows[i.pid] = (row, name, info, tg)
+        if not insts and not hasattr(self, "_empty_lbl"):
+            self._empty_lbl = label("No instances yet.", "SectionHint")
+            self.rows_host.addWidget(self._empty_lbl)
+        if hasattr(self, "_empty_lbl"):
+            self._empty_lbl.setVisible(not insts)
+
+    def tick(self):
+        eng = self.app.engine
+        left = eng.seconds_left()
+        if eng.running_now:
+            self.ring.set_state(1.0, "•••", "interacting", True, busy=True)
+            self.status.setText("Cycling through instances…")
+        elif left is None:
+            self.ring.set_state(0, fmt_clock(eng.interval_min * 60), "paused", False)
+            self.status.setText("Auto interaction is off. Turn it on to keep instances active.")
+        else:
+            total = eng.interval_min * 60
+            self.ring.set_state(1 - left / total if total else 0, fmt_clock(left), "until next", True)
+            last = fmt_ago(eng.last_cycle) if eng.last_cycle else "not yet"
+            self.status.setText(f"{eng.cycles} cycle(s) this session · last {last}")
+        if self.toggle.isChecked() != eng.enabled:
+            self.toggle.setCheckedSilently(eng.enabled)
+        insts = {i.pid: i for i in self.app.manager.all()}
+        for pid, (_, name, info, tg) in self._rows.items():
+            i = insts.get(pid)
+            if not i:
+                continue
+            name.setText(i.display_name)
+            info.setText(f"{i.interactions}×  ·  {fmt_ago(i.last_interaction)}")
+            if tg.isChecked() != i.include_afk:
+                tg.setCheckedSilently(i.include_afk)
+
+
+# =========================================================================== performance page
+class PerformancePage(QWidget):
+    def __init__(self, app: "MainWindow"):
+        super().__init__()
+        self.app = app
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        sa, lay = scroll_page()
+        outer.addWidget(sa)
+        lay.addWidget(page_header("Performance", "Run lots of instances without melting your PC."))
+
+        grid = QGridLayout()
+        grid.setSpacing(18)
+
+        # render saver
+        rc = Card(padding=22, spacing=12)
+        rc.lay.addWidget(card_header(I["leaf"], "Disable 3D rendering",
+                                     "Shrinks each viewport to a single pixel, turns on Windows efficiency mode and "
+                                     "lowers priority. The game keeps running; the GPU has almost nothing to draw.",
+                                     C["success"]))
+        self.render_toggle = Toggle(False)
+        self.render_toggle.toggled.connect(lambda v: app.act("render_on" if v else "render_off"))
+        rc.lay.addWidget(setting_row("Render saver for all instances", "Turn off to bring rendering back.",
+                                     self.render_toggle))
+        self.auto_render = Toggle(False)
+        rc.lay.addWidget(setting_row("Apply to new instances", "Newly detected clients start in render-saver mode.",
+                                     self.auto_render))
+        rc.lay.addStretch(1)
+        grid.addWidget(rc, 0, 0)
+
+        # process
+        pc = Card(padding=22, spacing=12)
+        pc.lay.addWidget(card_header(I["cpu"], "Process", "CPU scheduling for every Roblox client.", C["accent2"]))
+        self.eco = Toggle(False)
+        self.eco.toggled.connect(lambda v: app.act("eco_on" if v else "eco_off"))
+        pc.lay.addWidget(setting_row("Efficiency mode", "Windows 11 EcoQoS – lower clocks, less heat.", self.eco))
+        pr = QHBoxLayout()
+        self.prio = QComboBox()
+        self.prio.addItems(["Idle", "Below normal", "Normal", "Above normal", "High"])
+        self.prio.setCurrentIndex(2)
+        pr.addWidget(self.prio)
+        ap = button("Apply")
+        ap.clicked.connect(lambda: app.act("priority", None,
+                                           self.prio.currentText().lower().replace(" ", "_")))
+        pr.addWidget(ap)
+        pw = QWidget()
+        pw.setLayout(pr)
+        pr.setContentsMargins(0, 0, 0, 0)
+        pc.lay.addWidget(setting_row("Priority", "Applied to all instances.", pw))
+        tm = button("Trim now", None, I["memory"])
+        tm.clicked.connect(lambda: app.act("trim"))
+        pc.lay.addWidget(setting_row("Trim memory", "Releases unused RAM back to Windows.", tm))
+        pc.lay.addStretch(1)
+        grid.addWidget(pc, 0, 1)
+
+        # fps cap
+        fc = Card(padding=22, spacing=12)
+        fc.lay.addWidget(card_header(I["speed"], "FPS cap", "Writes DFIntTaskSchedulerTargetFps to ClientAppSettings."
+                                     " Takes effect when a client starts. Roblox may ignore it in newer builds.",
+                                     C["warn"]))
+        fr = QHBoxLayout()
+        self.fps = QSpinBox()
+        self.fps.setRange(1, 999)
+        self.fps.setValue(app.settings.fps_cap)
+        self.fps.setSuffix(" fps")
+        self.fps.setFixedWidth(100)
+        fr.addWidget(self.fps)
+        fa = button("Apply", "primary")
+        fa.clicked.connect(self._fps_apply)
+        fr.addWidget(fa)
+        fx = button("Remove", "ghost")
+        fx.clicked.connect(self._fps_remove)
+        fr.addWidget(fx)
+        fw = QWidget()
+        fw.setLayout(fr)
+        fr.setContentsMargins(0, 0, 0, 0)
+        fc.lay.addWidget(setting_row("Target framerate", "", fw))
+        fc.lay.addStretch(1)
+        grid.addWidget(fc, 1, 0)
+
+        # multi instance
+        mc = Card(padding=22, spacing=12)
+        mc.lay.addWidget(card_header(I["layers"], "Multi-instance", "Lets you open more than one Roblox client. "
+                                     "Turn it on before launching Roblox.", C["accent"]))
+        self.multi = Toggle(app.multi.active)
+        self.multi.toggled.connect(app.set_multi)
+        mc.lay.addWidget(setting_row("Allow multiple clients", "Held for as long as Orbit is running.", self.multi))
+        mc.lay.addStretch(1)
+        grid.addWidget(mc, 1, 1)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        lay.addLayout(grid)
+
+        dc = Card(padding=22, spacing=12)
+        dc.lay.addWidget(card_header(I["undo"], "Return everything to default",
+                                     "Restores every instance's original window style, size, position and "
+                                     "visibility, normal priority and turns efficiency mode off.", C["danger"]))
+        rb = button("Return all to default", "danger", I["undo"])
+        rb.clicked.connect(lambda: (app.act("defaults"), self.sync_toggles()))
+        dc.lay.addWidget(rb, 0, Qt.AlignLeft)
+        lay.addWidget(dc)
+        lay.addStretch(1)
+
+    def _fps_apply(self):
+        self.app.settings.fps_cap = self.fps.value()
+        self.app.save_settings()
+        n, msg = set_fps_cap(self.fps.value())
+        self.app.log("success" if n else "warn", msg)
+        self.app.toast(msg, "success" if n else "warn")
+
+    def _fps_remove(self):
+        n, msg = set_fps_cap(None)
+        self.app.toast(msg, "info")
+        self.app.log("info", msg)
+
+    def sync_toggles(self):
+        insts = self.app.manager.all()
+        self.render_toggle.setCheckedSilently(bool(insts) and all(i.render_saver for i in insts))
+        self.eco.setCheckedSilently(bool(insts) and all(i.efficiency for i in insts))
+        self.multi.setCheckedSilently(self.app.multi.active)
+
+
+# =========================================================================== activity page
+class ActivityPage(QWidget):
+    def __init__(self, app: "MainWindow"):
+        super().__init__()
+        self.app = app
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(32, 28, 32, 32)
+        lay.setSpacing(18)
+        right = QWidget()
+        rl = QHBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        ex = button("Export", "ghost", I["save"])
+        ex.clicked.connect(self._export)
+        cl = button("Clear", "ghost", I["delete"])
+        cl.clicked.connect(lambda: (self.list.clear(), self.entries.clear()))
+        rl.addWidget(ex)
+        rl.addWidget(cl)
+        lay.addWidget(page_header("Activity", "Everything Orbit has done this session.", right))
+        card = Card(padding=8, spacing=0)
+        self.list = QListWidget()
+        self.list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        card.lay.addWidget(self.list)
+        lay.addWidget(card, 1)
+        self.entries: list[tuple[float, str, str]] = []
+
+    def add(self, level: str, msg: str):
+        ts = time.time()
+        self.entries.append((ts, level, msg))
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(12, 8, 12, 8)
+        rl.setSpacing(12)
+        dot = QLabel()
+        dot.setFixedSize(8, 8)
+        dot.setStyleSheet(f"background: {LEVEL_COLORS.get(level, C['info'])}; border-radius: 4px;")
+        rl.addWidget(dot)
+        t = label(time.strftime("%H:%M:%S", time.localtime(ts)), "Muted")
+        t.setFixedWidth(64)
+        rl.addWidget(t)
+        rl.addWidget(label(msg), 1)
+        item = QListWidgetItem()
+        item.setSizeHint(row.sizeHint())
+        self.list.insertItem(0, item)
+        self.list.setItemWidget(item, row)
+        while self.list.count() > 500:
+            self.list.takeItem(self.list.count() - 1)
+
+    def _export(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Export activity", "orbit-activity.txt", "Text (*.txt)")
+        if path:
+            with open(path, "w", encoding="utf-8") as f:
+                for ts, lvl, msg in self.entries:
+                    f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ts))} [{lvl.upper()}] {msg}\n")
+            self.app.toast("Activity exported", "success")
+
+
+# =========================================================================== settings page
+class SettingsPage(QWidget):
+    def __init__(self, app: "MainWindow"):
+        super().__init__()
+        self.app = app
+        s = app.settings
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        sa, lay = scroll_page()
+        outer.addWidget(sa)
+        lay.addWidget(page_header("Settings", "Preferences are saved automatically."))
+
+        gc = Card(padding=22, spacing=10)
+        gc.lay.addWidget(card_header(I["settings"], "General"))
+        self.scan = QDoubleSpinBox()
+        self.scan.setRange(0.5, 30)
+        self.scan.setSuffix(" s")
+        self.scan.setValue(s.scan_interval_sec)
+        self.scan.setFixedWidth(90)
+        self.scan.valueChanged.connect(app.set_scan_interval)
+        gc.lay.addWidget(setting_row("Scan interval", "How often Orbit looks for new or closed clients.", self.scan))
+        t1 = Toggle(s.resolve_usernames)
+        t1.toggled.connect(self._names)
+        gc.lay.addWidget(setting_row("Show usernames & game names", "Looks up the account and experience name from "
+                                     "Roblox's public API using the IDs in the client log.", t1))
+        t2 = Toggle(s.minimize_to_tray)
+        t2.toggled.connect(lambda v: self._save("minimize_to_tray", v))
+        gc.lay.addWidget(setting_row("Close to tray", "Closing the window keeps Orbit running in the tray.", t2))
+        t3 = Toggle(s.always_on_top)
+        t3.toggled.connect(app.set_on_top)
+        gc.lay.addWidget(setting_row("Always on top", "Keep Orbit above other windows.", t3))
+        lay.addWidget(gc)
+
+        hc = Card(padding=22, spacing=10)
+        hc.lay.addWidget(card_header(I["keyboard"], "Global hotkeys", "Work even while Roblox is focused.",
+                                     C["accent2"]))
+        t4 = Toggle(s.hotkeys_enabled)
+        t4.toggled.connect(app.set_hotkeys)
+        hc.lay.addWidget(setting_row("Enable hotkeys", "", t4))
+        for _, (keys, desc) in HOTKEY_LABELS.items():
+            k = QLabel(keys)
+            k.setStyleSheet(f"background: {C['surface2']}; border: 1px solid {C['border_hi']}; border-radius: 6px;"
+                            f"padding: 3px 9px; font-family: Consolas; font-size: 12px; color: {C['text2']};")
+            hc.lay.addWidget(setting_row(desc, "", k))
+        lay.addWidget(hc)
+
+        ac = Card(padding=22, spacing=8)
+        ac.lay.addWidget(card_header(I["info"], "About Orbit", "Roblox instance manager · v1.0", C["info"]))
+        p = label(f"Settings file: {SETTINGS_FILE}", "SectionHint", wrap=True)
+        p.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        ac.lay.addWidget(p)
+        ac.lay.addWidget(label("Orbit is not affiliated with Roblox Corporation. It only moves windows, "
+                               "changes process settings and sends keyboard input like you would.",
+                               "SectionHint", wrap=True))
+        lay.addWidget(ac)
+        lay.addStretch(1)
+
+    def _names(self, v: bool):
+        self.app.manager.resolve_usernames = v
+        self._save("resolve_usernames", v)
+
+    def _save(self, key: str, v):
+        setattr(self.app.settings, key, v)
+        self.app.save_settings()
