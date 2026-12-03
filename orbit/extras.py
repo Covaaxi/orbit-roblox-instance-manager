@@ -34,6 +34,7 @@ class Settings:
     resolve_usernames: bool = True
     minimize_to_tray: bool = True
     always_on_top: bool = False
+    browser: str = "auto"   # preferred external browser kind, or "auto"
     hotkeys_enabled: bool = True
     fps_cap: int = 30
     labels: dict = field(default_factory=dict)

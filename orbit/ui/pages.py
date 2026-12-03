@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBo
                                QVBoxLayout, QWidget)
 
 from .. import win32 as w
+from ..accounts import browser_choices
 from ..antiafk import ACTIONS
 from ..extras import SETTINGS_FILE, display_spec, hotkey_defs, set_fps_cap
 from ..instances import RobloxInstance
@@ -875,6 +876,21 @@ class SettingsPage(QWidget):
         t3 = Toggle(s.always_on_top)
         t3.toggled.connect(app.set_on_top)
         gc.lay.addWidget(setting_row("Always on top", "Keep Orbit above other windows.", t3))
+        self.browser_combo = QComboBox()
+        self._browser_kinds: list[str] = []
+        for kind, lbl in browser_choices():
+            self.browser_combo.addItem(lbl)
+            self._browser_kinds.append(kind)
+        cur = getattr(s, "browser", "auto")
+        if cur in self._browser_kinds:
+            self.browser_combo.setCurrentIndex(self._browser_kinds.index(cur))
+        self.browser_combo.setFixedWidth(160)
+        self.browser_combo.currentIndexChanged.connect(
+            lambda i: self._save("browser", self._browser_kinds[i]))
+        gc.lay.addWidget(setting_row(
+            "External browser",
+            "Used for “Open in browser” and browser login. Auto-detect picks the first installed. "
+            "Supports Chrome, Edge, Brave, Vivaldi, Opera and Chromium.", self.browser_combo))
         lay.addWidget(gc)
 
         hc = Card(padding=22, spacing=10)
@@ -900,7 +916,7 @@ class SettingsPage(QWidget):
         lay.addWidget(hc)
 
         ac = Card(padding=22, spacing=8)
-        ac.lay.addWidget(card_header(I["info"], "About Orbit", "Roblox instance manager · v1.1.1", C["info"]))
+        ac.lay.addWidget(card_header(I["info"], "About Orbit", "Roblox instance manager · v1.1.2", C["info"]))
         p = label(f"Settings file: {SETTINGS_FILE}", "SectionHint", wrap=True)
         p.setTextInteractionFlags(Qt.TextSelectableByMouse)
         ac.lay.addWidget(p)

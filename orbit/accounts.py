@@ -491,37 +491,85 @@ def _clean_cookie(cookie: str) -> str:
 
 
 # =========================================================================== open in browser
-def _find_browser() -> tuple[str, str] | None:
-    """Returns (path, kind) for Chrome or Edge, if installed."""
+# Chromium-based browsers Orbit can drive over the DevTools protocol. Any of
+# them accepts --remote-debugging-port, so cookie injection works the same way.
+# Order here is the auto-detect priority. (kind, label, [candidate paths])
+def _browser_defs() -> list[tuple[str, str, list[str]]]:
     pf = os.environ.get("ProgramFiles", r"C:\Program Files")
     pfx86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
     local = os.environ.get("LOCALAPPDATA", "")
-    candidates = [
-        (rf"{pf}\Google\Chrome\Application\chrome.exe", "chrome"),
-        (rf"{pfx86}\Google\Chrome\Application\chrome.exe", "chrome"),
-        (rf"{local}\Google\Chrome\Application\chrome.exe", "chrome"),
-        (rf"{pfx86}\Microsoft\Edge\Application\msedge.exe", "edge"),
-        (rf"{pf}\Microsoft\Edge\Application\msedge.exe", "edge"),
+    return [
+        ("chrome", "Chrome", [
+            rf"{pf}\Google\Chrome\Application\chrome.exe",
+            rf"{pfx86}\Google\Chrome\Application\chrome.exe",
+            rf"{local}\Google\Chrome\Application\chrome.exe"]),
+        ("edge", "Edge", [
+            rf"{pfx86}\Microsoft\Edge\Application\msedge.exe",
+            rf"{pf}\Microsoft\Edge\Application\msedge.exe"]),
+        ("brave", "Brave", [
+            rf"{pf}\BraveSoftware\Brave-Browser\Application\brave.exe",
+            rf"{pfx86}\BraveSoftware\Brave-Browser\Application\brave.exe",
+            rf"{local}\BraveSoftware\Brave-Browser\Application\brave.exe"]),
+        ("vivaldi", "Vivaldi", [
+            rf"{local}\Vivaldi\Application\vivaldi.exe",
+            rf"{pf}\Vivaldi\Application\vivaldi.exe",
+            rf"{pfx86}\Vivaldi\Application\vivaldi.exe"]),
+        ("opera", "Opera", [
+            rf"{local}\Programs\Opera\launcher.exe",
+            rf"{local}\Programs\Opera\opera.exe"]),
+        ("operagx", "Opera GX", [
+            rf"{local}\Programs\Opera GX\launcher.exe",
+            rf"{local}\Programs\Opera GX\opera.exe"]),
+        ("chromium", "Chromium", [
+            rf"{local}\Chromium\Application\chrome.exe",
+            rf"{pf}\Chromium\Application\chrome.exe"]),
     ]
-    for path, kind in candidates:
-        if os.path.exists(path):
-            return path, kind
-    return None
 
 
-def open_in_browser(account: Account, log=lambda l, m: None) -> tuple[bool, str]:
+def _browser_candidates() -> list[tuple[str, str, str]]:
+    """Installed supported browsers as (path, kind, label), in detect order."""
+    found = []
+    for kind, label, paths in _browser_defs():
+        for p in paths:
+            if os.path.exists(p):
+                found.append((p, kind, label))
+                break
+    return found
+
+
+def browser_choices() -> list[tuple[str, str]]:
+    """(kind, label) for every installed supported browser — for the settings
+    dropdown. Always starts with ('auto', 'Auto-detect')."""
+    return [("auto", "Auto-detect")] + [(k, l) for _, k, l in _browser_candidates()]
+
+
+def _find_browser(prefer: str = "") -> tuple[str, str] | None:
+    """Returns (path, kind). If `prefer` names an installed supported browser,
+    use it; otherwise fall back to the first one detected."""
+    cands = _browser_candidates()
+    if not cands:
+        return None
+    if prefer and prefer != "auto":
+        for path, kind, _ in cands:
+            if kind == prefer:
+                return path, kind
+    return cands[0][0], cands[0][1]
+
+
+def open_in_browser(account: Account, log=lambda l, m: None, prefer: str = "") -> tuple[bool, str]:
     """Open roblox.com signed in as this account, in its own browser profile.
 
     Uses the browser's DevTools protocol to set the account cookie, which is the
     only way to place an httpOnly cookie. Falls back to opening the profile and
     copying the cookie to the clipboard if the protocol handshake fails.
+    `prefer` is a browser kind (chrome/edge/brave/…) or "auto".
     """
     import socket
     import subprocess
 
-    found = _find_browser()
+    found = _find_browser(prefer)
     if not found:
-        return False, "No Chrome or Edge found to open the account in"
+        return False, "No supported browser found (Chrome, Edge, Brave, Vivaldi, Opera, Chromium)"
     path, kind = found
     profile = BROWSER_DIR / account.user_id
     profile.mkdir(parents=True, exist_ok=True)
@@ -586,16 +634,17 @@ def _copy_clipboard(text: str) -> None:
 
 
 def login_capture(store: "AccountStore", on_result, log=lambda l, m: None,
-                  timeout: float = 300, stop_flag=None) -> None:
+                  timeout: float = 300, stop_flag=None, prefer: str = "") -> None:
     """Open Roblox's login page in a browser, wait for the user to sign in
     (solving any captcha themselves), then capture the resulting cookie and add
     the account. Runs synchronously — call it on a worker thread.
+    `prefer` is a browser kind (chrome/edge/brave/…) or "auto".
     """
     import subprocess
 
-    found = _find_browser()
+    found = _find_browser(prefer)
     if not found:
-        on_result(None, "No Chrome or Edge found for browser login")
+        on_result(None, "No supported browser found for login (Chrome, Edge, Brave, Vivaldi, Opera, Chromium)")
         return
     path, kind = found
     profile = BROWSER_DIR / "_login"

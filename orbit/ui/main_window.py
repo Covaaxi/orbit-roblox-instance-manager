@@ -514,7 +514,8 @@ class MainWindow(QMainWindow):
         self.toast(f"Opening {acc.title} in a browser…", "info")
 
         def work():
-            ok, msg = accts.open_in_browser(acc, self.bridge.log.emit)
+            ok, msg = accts.open_in_browser(acc, self.bridge.log.emit,
+                                            prefer=getattr(self.settings, "browser", "auto"))
             self.store.save()
             self.bridge.toast.emit(msg, "success" if ok else "error")
             self.bridge.log.emit("info" if ok else "error", msg)
@@ -551,16 +552,17 @@ class MainWindow(QMainWindow):
             return
         self._login_busy = True
         self.toast("Opening a browser — sign in to add the account", "info")
-        found = accts._find_browser()
+        prefer = getattr(self.settings, "browser", "auto")
+        found = accts._find_browser(prefer)
         if not found:
             self._login_busy = False
-            self.toast("Install Chrome or Edge to use browser login, or paste a cookie instead", "warn")
+            self.toast("Install a supported browser (Chrome, Edge, Brave, Vivaldi, Opera…) or paste a cookie instead", "warn")
             return
 
         def done(acc, msg):
             self.bridge.acct_login.emit(acc, msg)
 
-        threading.Thread(target=lambda: accts.login_capture(self.store, done, self.bridge.log.emit),
+        threading.Thread(target=lambda: accts.login_capture(self.store, done, self.bridge.log.emit, prefer=prefer),
                          daemon=True).start()
 
     def _on_login_result(self, acc, msg: str):

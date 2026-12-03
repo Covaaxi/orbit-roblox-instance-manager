@@ -122,7 +122,8 @@ if HAS_WEBENGINE:
 
 class BrowserWindow(QMainWindow):
     def __init__(self, app, title: str, *, url: str = ROBLOX_HOME, profile_key: str = "",
-                 cookie: str = "", fill: dict | None = None, on_cookie=None, persistent: bool = True):
+                 cookie: str = "", fill: dict | None = None, on_cookie=None, persistent: bool = True,
+                 pin_top: bool = False):
         super().__init__()
         self.app = app
         self._fill = fill
@@ -131,8 +132,10 @@ class BrowserWindow(QMainWindow):
         self.setWindowTitle(f"Orbit — {title}")
         self.resize(1180, 820)
         self.setStyleSheet(app.styleSheet())
-        # mirror the main window's "always on top" preference
-        if getattr(getattr(app, "settings", None), "always_on_top", False):
+        # the create-account window is always pinned above the main program;
+        # other windows mirror the main window's "always on top" preference
+        self._pin_top = pin_top
+        if pin_top or getattr(getattr(app, "settings", None), "always_on_top", False):
             self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
 
         # keep a reference: an off-the-record profile is GC'd otherwise
@@ -219,10 +222,12 @@ class BrowserWindow(QMainWindow):
 
 def set_windows_on_top(on: bool) -> None:
     """Keep every open in-app browser above (or not) other windows, following
-    Orbit's 'always on top' setting."""
+    Orbit's 'always on top' setting. Windows pinned on top (the create-account
+    window) stay above the main program regardless of the setting."""
     for win in list(_WINDOWS):
         try:
-            win.setWindowFlag(Qt.WindowStaysOnTopHint, on)
+            want = on or getattr(win, "_pin_top", False)
+            win.setWindowFlag(Qt.WindowStaysOnTopHint, want)
             win.show()  # re-applying the flag needs a re-show
         except Exception:
             pass
@@ -244,6 +249,6 @@ def open_signup(app, fill: dict, on_cookie) -> "BrowserWindow":
     if y and m and d:
         url += f"?birthday={y:04d}-{m:02d}-{d:02d}"
     win = BrowserWindow(app, "Create account", url=url, fill=fill, on_cookie=on_cookie,
-                        persistent=False)
+                        persistent=False, pin_top=True)
     win.show(); win.raise_(); win.activateWindow()
     return win
