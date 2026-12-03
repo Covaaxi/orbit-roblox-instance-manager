@@ -1,121 +1,167 @@
-# Orbit — Roblox Manager
+<div align="center">
 
-A Windows desktop app (Python + PySide6) that manages Roblox from one place: it finds every
-running client and controls them all, keeps them from being kicked for being AFK, and launches
-and organises all of your accounts.
+<img src="design/orbit.ico" width="88" alt="Orbit logo">
+
+# Orbit
+
+### The all-in-one control room for Roblox
+
+Run every client, launch every account, and never get AFK-kicked again — from one clean Windows app.
+
+[![Download](https://img.shields.io/badge/⬇_Download_Orbit-6C5CE7?style=for-the-badge)](https://github.com/Covaaxi/orbit-roblox-instance-manager/releases/latest)
+&nbsp;
+[![Windows](https://img.shields.io/badge/Windows_10_&_11-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#)
+&nbsp;
+![Price](https://img.shields.io/badge/Free-00B894?style=for-the-badge)
+
+<br>
 
 ![Instances](docs/screenshots/instances.png)
 
-<table>
-<tr>
-<td><img src="docs/screenshots/accounts.png" alt="Accounts"><br><b>Accounts</b> – launch any account, join games, live status</td>
-<td><img src="docs/screenshots/antiafk.png" alt="Anti-AFK"><br><b>Anti-AFK</b> – countdown, interval, input type</td>
-</tr>
-<tr>
-<td><img src="docs/screenshots/performance.png" alt="Performance"><br><b>Performance</b> – render saver, efficiency, FPS cap, multi-instance</td>
-<td><img src="docs/screenshots/settings.png" alt="Settings"><br><b>Settings</b> – scan interval, tray, hotkeys</td>
-</tr>
-</table>
+</div>
 
-### 26 instances at once
+<br>
+
+## Why Orbit?
+
+If you juggle more than one Roblox window, you already know the pain: a dozen clients eating your RAM, accounts getting kicked the moment you look away, and no simple way to launch the right account into the right game. **Orbit fixes all of it.** One window. Every instance. Every account. Fully in your control.
+
+<br>
 
 <table>
 <tr>
-<td><img src="docs/screenshots/instances-26.png" alt="26 instances"><br><b>Before</b> – 26 clients running</td>
-<td><img src="docs/screenshots/instances-26-hidden.png" alt="26 instances hidden"><br><b>After Hide all</b> – every window hidden (outlined)</td>
+<td width="33%" valign="top">
+
+### 🛰️ Manage every instance
+Auto-detects every Roblox client and controls them together — hide, show, tile, resize, or shrink to a single pixel to save your GPU.
+
+</td>
+<td width="33%" valign="top">
+
+### 💤 Never get AFK-kicked
+A gentle, automatic nudge keeps every window alive on a timer. A live countdown shows the next tap. Pauses while you type.
+
+</td>
+<td width="33%" valign="top">
+
+### 👥 All your accounts, one click
+Store accounts locally and launch any of them signed-in — straight into a place, a specific server, or a private link.
+
+</td>
 </tr>
 </table>
 
-<sub>Screenshots use made-up demo instances (`tools/make_screenshots.py`, `tools/make_screenshots_many.py`).</sub>
+<br>
 
-## Run
+## See it in action
+
+<table>
+<tr>
+<td><img src="docs/screenshots/accounts.png" alt="Accounts"><br><b>Accounts</b> — launch any account, join games, groups & live status</td>
+<td><img src="docs/screenshots/antiafk.png" alt="Anti-AFK"><br><b>Anti-AFK</b> — countdown, interval, input type</td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/performance.png" alt="Performance"><br><b>Performance</b> — render saver, efficiency mode, FPS cap</td>
+<td><img src="docs/screenshots/settings.png" alt="Settings"><br><b>Settings</b> — scan interval, tray, global hotkeys</td>
+</tr>
+</table>
+
+### Built to scale — 26 instances, zero clutter
+
+<table>
+<tr>
+<td><img src="docs/screenshots/instances-26.png" alt="26 instances"><br><b>26 clients running</b></td>
+<td><img src="docs/screenshots/instances-26-hidden.png" alt="26 instances hidden"><br><b>One click to hide them all</b> (outlined)</td>
+</tr>
+</table>
+
+<sub>Screenshots use made-up demo data — not a real account or game.</sub>
+
+<br>
+
+## Everything Orbit does
+
+### 🛰️ Instance manager
+- **Auto-detection** — finds every `RobloxPlayerBeta.exe` and reads each client's **username, game and place ID**, and flags disconnects.
+- **Hide · Show · Minimize · Maximize all**, plus **Tile** and **Cascade**. Hidden windows leave the taskbar too.
+- **Render saver** — a 1×1 borderless viewport, Windows efficiency mode, lower priority and a memory trim, so idle clients barely touch your GPU.
+- **Resolution control** — set the exact client size on all instances or one, with presets, down to a true **1×1 pixel**.
+- **Return to default** — restores every window's original size, position, style, priority and visibility in one click.
+
+### 💤 Anti-AFK
+- **Automatic** on a timer (10 min by default) with optional jitter, and a **countdown ring** for the next run.
+- **Interact now** for everything or per instance.
+- **Choose the input** — jump, step, camera nudge, zoom, or a custom key.
+- Briefly focuses a window, sends the input, then puts everything back exactly as it was. Waits while you're typing.
+
+### 👥 Account manager
+- **Add accounts** three ways — sign in through a real browser, paste a `.ROBLOSECURITY` cookie, or paste `username:password` in bulk.
+- **Launch signed-in** as any account with an authentication ticket — no logging in and out.
+- **Join anything** — by Place ID, by Place + Job ID (a specific server), or by private-server link. **Rejoin** the last game per account.
+- **Groups** — sort accounts into folders (Mains, Farm, Trading…) with a group chip on each card and a group filter, built for big lists.
+- **Live status** — see which accounts are Online, In game (with the game name), or running on this PC.
+- **Open in a browser** signed in as the account, in its own profile.
+- **Aliases, descriptions & export** (JSON, CSV, cookies, or `username:password`).
+
+### ⚡ Power tools
+Multi-instance unlock · FPS cap · process priority · efficiency mode · memory trim · global hotkeys · tray icon · always-on-top · activity log with export.
+
+<br>
+
+## 🔒 Your accounts stay yours
+
+Everything is **stored on your PC only**, encrypted with **Windows DPAPI** and tied to your Windows login. Orbit never sends your credentials anywhere except Roblox's own servers.
+
+<br>
+
+## Get started
+
+<div align="center">
+
+### [⬇ Download the latest Orbit.exe](https://github.com/Covaaxi/orbit-roblox-instance-manager/releases/latest)
+
+No installer, no Python — just download and run on Windows 10 or 11.
+
+</div>
+
+Prefer to run from source or build it yourself?
 
 ```powershell
 python -m pip install -r requirements.txt
 python main.py
 ```
 
-Or double-click `run.bat`. Windows 10/11 only.
+Or build the exe with `build.bat` (PyInstaller + `Orbit.spec`) → `dist\Orbit.exe`.
 
-### Download the exe
-Grab `Orbit.exe` from the **Releases** page – no Python needed.
+<br>
 
-### Build the exe yourself
-Run `build.bat` (uses PyInstaller and `Orbit.spec`); the result is `dist\Orbit.exe`.
+## Good to know
 
-## Features
+- **Creating accounts** — Orbit has a helper that generates a username, a strong password and a 21+ birthday, then opens **Roblox's own sign-up page** pre-filled. You complete the CAPTCHA and submit it yourself; Orbit never automates account creation or bypasses CAPTCHAs.
+- **"Disable 3D rendering"** — a program outside the game can't call Roblox's rendering switch; render saver gets the same effect from outside (one drawn pixel + Windows throttling).
+- **FPS cap** uses a fast flag newer clients may ignore; Bloxstrap/Fishstrap can override it.
+- **Multi-instance** must be enabled *before* the first client starts.
+- **Account tools & Roblox's Terms** — managing your own accounts via cookies is a grey area under Roblox's Terms of Service; use Orbit at your own risk.
 
-| Area | What it does |
-|---|---|
-| **Auto-detection** | Scans every 2 s (configurable) for `RobloxPlayerBeta.exe` windows. Reads the client log to show the **username, game name and place ID**, and flags **disconnects**. |
-| **Anti-AFK** | Focuses each instance for a moment, sends an input, then puts everything back (hidden, minimized and 1×1 windows stay that way, and focus returns to your window). |
-| **Auto interaction** | Runs on a timer, **10 min by default**, with optional random jitter. A countdown ring shows when it runs next. Waits while you're typing. |
-| **Manual interaction** | "Interact now" for everything, or per instance. |
-| **Input choice** | Jump (Space), step W/S, camera nudge ←/→, zoom I/O, or a custom key. |
-| **Disable 3D rendering** | "Render saver": 1×1 borderless viewport + Windows efficiency mode + lower priority + memory trim. |
-| **Resolution** | Sets the exact *render* (client) size on all instances or one. Presets included. |
-| **1×1** | True 1×1 pixel window (borderless, so Windows' minimum size doesn't apply). |
-| **Show / Hide / Minimize / Maximize all** | Plus Tile (grid) and Cascade. Hidden windows also leave the taskbar. |
-| **Return to default** | Restores each window's original style, size, position and visibility, its priority, and turns efficiency mode off. |
-| **Extras** | Multi-instance unlock, FPS cap (ClientAppSettings), process priority, efficiency mode, memory trim, rename instances, close a client, per-instance anti-AFK toggle, activity log with export, tray icon, global hotkeys, always-on-top. |
+<br>
 
-## Account manager
-
-| Area | What it does |
-|---|---|
-| **Add accounts** | Three ways: **log in** in a real browser (you solve any captcha; Orbit captures the cookie), paste a **`.ROBLOSECURITY` cookie**, or paste **`username:password`** lines (bulk; lines that hit a captcha are flagged to finish in a browser). |
-| **Local & encrypted** | All credentials are stored with **Windows DPAPI**, tied to your Windows user, in `%APPDATA%\Orbit\accounts.dat`. Nothing is sent anywhere except Roblox's own servers. |
-| **Launch** | Start Roblox signed in as any account using an authentication ticket — no need to log out and back in. |
-| **Join** | By **Place ID**, by **Place + Job ID** (a specific server), or by **private-server link**. **Rejoin** the most recent game per account. |
-| **Live status** | Panels show which accounts are **Online / In game (with the game name) / running on this PC**, matched to your local instances by user ID. |
-| **Open in browser** | Opens roblox.com signed in as the account, in its own browser profile (sets the cookie over the DevTools protocol; falls back to copying the cookie). |
-| **Aliases & descriptions** | Give each account a friendly name and a note. |
-| **Groups** | Sort accounts into folders (Mains, Farm, Trading…). A group chip on each card, a group filter, and cards cluster by group — built for large account lists. |
-| **Export** | JSON or CSV (optionally with cookies/passwords), or plain cookie / `username:password` lists. |
-
-### Creating accounts — and what Orbit will *not* do
-
-Orbit has a **create-account helper**: it generates a username (letters / numbers / underscore
-all optional), a strong password (or your own), and a **21+ birthday** (automatic or manual, with
-a 21+ check) and gender, then opens **Roblox's own sign-up page** pre-filled so you finish it.
-
-**Orbit does not automate account creation and does not bypass CAPTCHAs.** You complete the
-captcha and submit the form yourself; Orbit then captures the new account via browser login.
-Mass-generating accounts and defeating Roblox's bot-detection is against Roblox's Terms and is
-deliberately not built.
-
-### Global hotkeys
-`Ctrl+Alt+H` hide all · `Ctrl+Alt+S` show all · `Ctrl+Alt+I` interact now ·
-`Ctrl+Alt+R` return to default · `Ctrl+Alt+A` toggle auto interaction
-
-## Notes & limits
-
-* **"Disable 3D rendering"**: a program outside the game can't call Roblox's
-  `RunService:Set3dRenderingEnabled`. Render saver gets the same result from outside: the GPU only draws
-  one pixel and Windows throttles the process.
-* **FPS cap** uses the `DFIntTaskSchedulerTargetFps` fast flag. Roblox now limits which fast flags it
-  accepts, so newer clients may ignore it. Bloxstrap/Fishstrap can overwrite the file; use their FPS
-  setting instead.
-* **Multi-instance** must be on *before* the first client starts.
-* Anti-AFK briefly takes focus; if you're typing it waits (up to 45 s) until you pause.
-* Settings live in `%APPDATA%\Orbit\settings.json`; accounts in `%APPDATA%\Orbit\accounts.dat` (DPAPI-encrypted).
-* **Browser login / open-in-browser** need Chrome or Edge installed.
-* **Accounts & Roblox's Terms**: managing your own accounts with cookies is a grey area under Roblox's
-  Terms of Service — use it at your own risk. Orbit never shares your credentials and only talks to
-  Roblox's own servers. It does **not** create accounts automatically or bypass CAPTCHAs.
-
-## Layout
+<details>
+<summary><b>Project layout</b> (for developers)</summary>
 
 ```
 main.py                   entry point
 orbit/win32.py            ctypes Win32 layer (windows, input, process, kernel objects)
 orbit/instances.py        detection, log parsing, all window/process actions
 orbit/antiafk.py          timer + interaction engine (own thread)
-orbit/accounts.py         DPAPI storage, Roblox web API, per-account launch, browser login, signup helper
+orbit/accounts.py         DPAPI storage, Roblox web API, per-account launch, browser login
 orbit/extras.py           settings, multi-instance, FPS cap, global hotkeys
-orbit/ui/theme.py         design tokens + style sheet (mirrors design/orbit-design-tokens.json)
-orbit/ui/widgets.py       custom-painted controls (toggle, countdown ring, radar, toasts…)
-orbit/ui/pages.py         Instances / Anti-AFK / Performance / Activity / Settings pages
-orbit/ui/accounts_page.py Accounts page, account cards, add/join/edit/export + create dialogs
-orbit/ui/main_window.py   window, tray, hotkeys, glue
+orbit/ui/                 PySide6 interface (theme, widgets, pages, account cards, window)
 ```
+
+Built with Python + PySide6 (Qt 6). Settings live in `%APPDATA%\Orbit\settings.json`; accounts in `%APPDATA%\Orbit\accounts.dat` (DPAPI-encrypted).
+
+</details>
+
+<div align="center">
+<sub>Orbit is a community tool and is not affiliated with or endorsed by Roblox Corporation.</sub>
+</div>
