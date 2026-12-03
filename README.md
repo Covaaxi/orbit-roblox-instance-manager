@@ -16,7 +16,16 @@ control them all from one place, and keeps them from being kicked for being AFK.
 </tr>
 </table>
 
-<sub>Screenshots use made-up demo instances (`tools/make_screenshots.py`).</sub>
+### 26 instances at once
+
+<table>
+<tr>
+<td><img src="docs/screenshots/instances-26.png" alt="26 instances"><br><b>Before</b> – 26 clients running</td>
+<td><img src="docs/screenshots/instances-26-hidden.png" alt="26 instances hidden"><br><b>After Hide all</b> – every window hidden (outlined)</td>
+</tr>
+</table>
+
+<sub>Screenshots use made-up demo instances (`tools/make_screenshots.py`, `tools/make_screenshots_many.py`).</sub>
 
 ## Run
 
