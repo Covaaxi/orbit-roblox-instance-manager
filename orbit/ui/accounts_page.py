@@ -532,8 +532,8 @@ class JoinDialog(BaseDialog):
         self.f_job = field2(self.root, "Job ID", self.job)
         self.f_link = field2(self.root, "Private server / share link", self.link)
         self.use_browser = Toggle(True)
-        self.f_browser = setting_row("Join through Orbit's browser (most reliable)", "Opens the link signed in as "
-                                     "this account — click the server's play button to launch.", self.use_browser)
+        self.f_browser = setting_row("Open in your browser (most reliable)", "Opens the link signed in as "
+                                     "this account in your browser — click the server's play button to launch the client.", self.use_browser)
         self.root.addWidget(self.f_browser)
         self.f_user = field2(self.root, "Username", self.username,
                              "Joins the exact server they're in, when their join privacy allows it.")
@@ -581,7 +581,8 @@ class ExportDialog(BaseDialog):
     def __init__(self, parent):
         super().__init__(parent, "Export accounts")
         self.fmt = QComboBox()
-        self.fmt.addItems(["JSON (full)", "CSV (full)", "Cookies only (.txt)", "username:password (.txt)"])
+        self.fmt.addItems(["JSON (full)", "CSV (full)", "Cookies only (.txt)", "username:password (.txt)",
+                           "Simple — Display - user:pass (.txt)"])
         field(self.root, "Format", self.fmt)
         self.inc_cookies = Toggle(True)
         self.inc_pw = Toggle(True)
@@ -594,7 +595,7 @@ class ExportDialog(BaseDialog):
         self.add_buttons("Choose file…")
 
     def choice(self):
-        fmt = ["json", "csv", "cookies", "userpass"][self.fmt.currentIndex()]
+        fmt = ["json", "csv", "cookies", "userpass", "simple"][self.fmt.currentIndex()]
         return fmt, self.inc_cookies.isChecked(), self.inc_pw.isChecked()
 
 
@@ -638,8 +639,9 @@ class CreateAccountDialog(BaseDialog):
         super().__init__(app, "Create a new account", 560)
         self.app = app
         self.root.itemAt(0).widget().setText("Create a new account")
-        sub = label("Orbit fills in Roblox's own sign-up page. You complete the captcha and submit it yourself — "
-                    "then Orbit captures the new account. It never submits the form or bypasses the captcha.",
+        sub = label("Orbit opens Roblox's own sign-up page in your browser and fills it in. You complete the "
+                    "captcha and submit it yourself — then Orbit captures the new account. It never submits the "
+                    "form or bypasses the captcha.",
                     "SectionHint", wrap=True)
         self.root.addWidget(sub)
         self.root.addWidget(hline())
@@ -684,7 +686,7 @@ class CreateAccountDialog(BaseDialog):
         self.root.addWidget(hline())
         row = QHBoxLayout()
         gen = button("Generate", None, I["shuffle"]); gen.clicked.connect(self.generate)
-        openb = button("Open sign-up in Orbit", "primary", I["globe"]); openb.clicked.connect(self._open_signup)
+        openb = button("Open sign-up in browser", "primary", I["globe"]); openb.clicked.connect(self._open_signup)
         row.addWidget(gen); row.addStretch(1); row.addWidget(openb)
         self.root.addLayout(row)
         cap = button("Created it in another browser? Capture via login", None, I["key"])
@@ -734,22 +736,23 @@ class CreateAccountDialog(BaseDialog):
         password = self.password.text()
         gender = self.gender.currentText() if self.gender.currentIndex() else ""
         fill = {"username": username, "password": password, "gender": gender, "birthday": (y, m, d)}
-        # preferred: Orbit's own in-app browser, which fills every field and
-        # captures the account for you. You still solve the captcha and submit.
+        # Open Roblox's sign-up page in the user's browser with every field filled,
+        # then capture the account. You still solve the captcha and submit.
         if self.app.open_signup_browser(fill):
             A._copy_clipboard(password)
-            self.app.toast("Opened sign-up in Orbit and filled your details — solve the captcha, press Sign Up, "
-                           "and Orbit captures the account automatically.", "info")
-            self.app.log("info", f"In-app sign-up for “{username}”")
+            self.app.toast("Opened sign-up in your browser and filled your details — solve the captcha, press "
+                           "Sign Up, and Orbit captures the account automatically. (Password copied, just in case.)",
+                           "info")
+            self.app.log("info", f"Browser sign-up for “{username}”")
             self.accept()
             return
-        # fallback: an external browser. Roblox only pre-fills the birthday there.
+        # fallback: no supported browser for auto-fill — open the page plainly.
         A._copy_clipboard(password)
         import webbrowser
         webbrowser.open(A.signup_url(username, (y, m, d), gender))
-        self.app.toast("Opened Roblox sign-up in your browser — password copied. Roblox only pre-fills the "
-                       "birthday, so paste the username and password yourself.", "info")
-        self.app.log("info", f"Opened external sign-up for “{username}”")
+        self.app.toast("No supported browser found for auto-fill — opened Roblox sign-up; password copied, so "
+                       "paste the username and password yourself.", "warn")
+        self.app.log("info", f"Opened external sign-up for “{username}” (no auto-fill)")
 
     def _capture(self):
         self.app.toast("After you finish sign-up, log in in the browser window to capture the account.", "info")
@@ -853,7 +856,7 @@ class AccountsPage(QWidget):
         if dlg.exec() != QDialog.Accepted:
             return
         fmt, inc_c, inc_p = dlg.choice()
-        ext = {"json": "json", "csv": "csv", "cookies": "txt", "userpass": "txt"}[fmt]
+        ext = {"json": "json", "csv": "csv", "cookies": "txt", "userpass": "txt", "simple": "txt"}[fmt]
         path, _ = QFileDialog.getSaveFileName(self, "Export accounts", f"orbit-accounts.{ext}",
                                               f"*.{ext}")
         if path:

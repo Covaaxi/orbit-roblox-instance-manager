@@ -480,6 +480,15 @@ class AccountStore:
             p.write_text("\n".join(a.cookie for a in accs if a.cookie), "utf-8")
         elif fmt == "userpass":
             p.write_text("\n".join(f"{a.username}:{a.password}" for a in accs if a.password), "utf-8")
+        elif fmt == "simple":
+            # [Display Name] - [Username]:[Password] — one per line, needs a password
+            lines = []
+            for a in accs:
+                if not a.password:
+                    continue
+                display = a.display_name or a.username
+                lines.append(f"{display} - {a.username}:{a.password}")
+            p.write_text("\n".join(lines), "utf-8")
 
 
 def _clean_cookie(cookie: str) -> str:
@@ -556,13 +565,15 @@ def _find_browser(prefer: str = "") -> tuple[str, str] | None:
     return cands[0][0], cands[0][1]
 
 
-def open_in_browser(account: Account, log=lambda l, m: None, prefer: str = "") -> tuple[bool, str]:
+def open_in_browser(account: Account, log=lambda l, m: None, prefer: str = "",
+                    url: str = "") -> tuple[bool, str]:
     """Open roblox.com signed in as this account, in its own browser profile.
 
     Uses the browser's DevTools protocol to set the account cookie, which is the
     only way to place an httpOnly cookie. Falls back to opening the profile and
     copying the cookie to the clipboard if the protocol handshake fails.
-    `prefer` is a browser kind (chrome/edge/brave/…) or "auto".
+    `prefer` is a browser kind (chrome/edge/brave/…) or "auto". `url` lands on a
+    specific page (e.g. a private-server link to join) instead of the home page.
     """
     import socket
     import subprocess
@@ -607,7 +618,7 @@ def open_in_browser(account: Account, log=lambda l, m: None, prefer: str = "") -
             "path": "/", "secure": True, "httpOnly": True, "sameSite": "Lax",
             "expires": time.time() + 86400 * 365,
         }, session=session)
-        ws.call("Page.navigate", {"url": "https://www.roblox.com/home"}, session=session)
+        ws.call("Page.navigate", {"url": url or "https://www.roblox.com/home"}, session=session)
         ws.close()
         account.last_used = time.time()
         return True, f"Opened {account.title} in {kind}"
@@ -696,6 +707,137 @@ def login_capture(store: "AccountStore", on_result, log=lambda l, m: None,
         on_result(None, "Login timed out — no sign-in detected")
     except Exception as e:
         on_result(None, f"Browser login failed: {e}")
+
+
+# React-aware fill for Roblox's own sign-up page. Never clicks Sign Up and never
+# touches the captcha — the human does that. Mirrors the old in-app _FILL_JS.
+_SIGNUP_FILL_JS = """
+(function(u, p, g){
+  function set(sel, val){
+    var el = document.querySelector(sel);
+    if(!el || !val) return false;
+    var proto = window.HTMLInputElement.prototype;
+    var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+    setter.call(el, val);
+    el.dispatchEvent(new Event('input', {bubbles:true}));
+    el.dispatchEvent(new Event('change', {bubbles:true}));
+    return true;
+  }
+  var okU = set('#signup-username', u);
+  var okP = set('#signup-password', p);
+  if(g){ var b = document.querySelector(g === 'Female' ? '#FemaleButton' : '#MaleButton'); if(b) b.click(); }
+  return okU || okP;
+})(%U, %P, %G);
+"""
+
+
+def _attach_page(ws, url_hint: str):
+    """Attach to a DevTools page target whose URL contains url_hint (else the
+    first page), enable Runtime on it, and return the sessionId."""
+    try:
+        res = ws.call("Target.getTargets", {})
+        targets = res.get("result", {}).get("targetInfos", [])
+        page = next((t for t in targets if t.get("type") == "page" and url_hint in (t.get("url") or "")), None)
+        if page is None:
+            page = next((t for t in targets if t.get("type") == "page"), None)
+        if page is None:
+            return None
+        att = ws.call("Target.attachToTarget", {"targetId": page["targetId"], "flatten": True})
+        session = att.get("result", {}).get("sessionId")
+        if session:
+            ws.call("Runtime.enable", {}, session=session)
+        return session
+    except Exception:
+        return None
+
+
+def signup_capture(store: "AccountStore", fill: dict, on_result, log=lambda l, m: None,
+                   timeout: float = 420, stop_flag=None, prefer: str = "") -> None:
+    """Open Roblox's sign-up page in the external browser with the fields already
+    filled in (username, password, gender; birthday via the URL), wait for the
+    person to solve the captcha and submit, then capture the new account's cookie.
+
+    The human always solves the captcha and presses Sign Up — Orbit only pre-fills
+    and never submits the form. Runs synchronously — call it on a worker thread.
+    """
+    import shutil
+    import subprocess
+
+    found = _find_browser(prefer)
+    if not found:
+        on_result(None, "No supported browser found for sign-up (Chrome, Edge, Brave, Vivaldi, Opera, Chromium)")
+        return
+    path, kind = found
+
+    # Fresh profile each time so a previous sign-up's cookie can't be mistaken for
+    # a new account. Prune old ones first (ignore any still locked / in use).
+    for old in BROWSER_DIR.glob("_signup_*"):
+        shutil.rmtree(old, ignore_errors=True)
+    profile = BROWSER_DIR / f"_signup_{int(time.time())}"
+    profile.mkdir(parents=True, exist_ok=True)
+
+    y, m, d = fill.get("birthday", (0, 0, 0))
+    url = signup_url(birthday=(y, m, d) if (y and m and d) else None)
+    port = _free_port()
+    args = [path, f"--user-data-dir={profile}", f"--remote-debugging-port={port}",
+            "--no-first-run", "--no-default-browser-check", "--new-window", url]
+    try:
+        subprocess.Popen(args, close_fds=True)
+    except OSError as e:
+        on_result(None, f"Could not start {kind}: {e}")
+        return
+
+    ws_url = None
+    for _ in range(40):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as r:
+                ws_url = json.loads(r.read()).get("webSocketDebuggerUrl")
+            if ws_url:
+                break
+        except Exception:
+            time.sleep(0.3)
+    if not ws_url:
+        on_result(None, f"Opened {kind}, but couldn't drive it to pre-fill the form")
+        return
+
+    js = (_SIGNUP_FILL_JS
+          .replace("%U", json.dumps(fill.get("username", "")))
+          .replace("%P", json.dumps(fill.get("password", "")))
+          .replace("%G", json.dumps(fill.get("gender", ""))))
+
+    log("info", "Filling the sign-up form — solve the captcha and press Sign Up…")
+    try:
+        ws = _MiniWS(ws_url)
+        session = _attach_page(ws, "roblox")
+        if session:
+            # React may still be mounting; fill a few times
+            for _ in range(6):
+                try:
+                    ws.call("Runtime.evaluate", {"expression": js, "returnByValue": True}, session=session)
+                except Exception:
+                    pass
+                time.sleep(1.2)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if stop_flag is not None and stop_flag():
+                ws.close()
+                on_result(None, "Sign-up cancelled")
+                return
+            res = ws.call("Storage.getCookies", {})
+            for c in res.get("result", {}).get("cookies", []):
+                if c.get("name") == ".ROBLOSECURITY" and len(c.get("value", "")) > 100:
+                    try:
+                        acc = store.add_by_cookie(c["value"])
+                        ws.close()
+                        on_result(acc, f"Account created — added {acc.title}")
+                        return
+                    except Exception:
+                        pass  # cookie not ready / not valid yet
+            time.sleep(2)
+        ws.close()
+        on_result(None, "Sign-up timed out — no new account detected")
+    except Exception as e:
+        on_result(None, f"Sign-up capture failed: {e}")
 
 
 class _MiniWS:

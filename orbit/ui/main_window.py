@@ -495,27 +495,19 @@ class MainWindow(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def open_account_browser(self, acc: Account, url: str | None = None):
-        from .browser import HAS_WEBENGINE, open_account
-        if HAS_WEBENGINE:
-            if not acc.cookie:
-                self.toast("This account has no saved cookie to sign in with", "warn")
-                return
-            try:
-                open_account(self, acc, url=url)
-                acc.last_used = time.time()
-                self.store.save()
-                self.toast(f"Opened {acc.title} in Orbit's browser", "success")
-                self.log("info", f"Opened {acc.title} in the in-app browser")
-                self.refresh_accounts_ui()
-                return
-            except Exception as e:
-                self.log("warn", f"In-app browser failed ({e}); using external browser")
-        # fallback: external Chrome/Edge
-        self.toast(f"Opening {acc.title} in a browser…", "info")
+        """Open the account, signed in, in the user's external browser (Brave or
+        the one chosen in Settings). `url` lands on a specific page, e.g. a
+        private-server link to join — in a real browser, clicking Play launches
+        the Roblox client natively."""
+        if not acc.cookie:
+            self.toast("This account has no saved cookie to sign in with", "warn")
+            return
+        self.toast(f"Opening {acc.title} in your browser…", "info")
 
         def work():
             ok, msg = accts.open_in_browser(acc, self.bridge.log.emit,
-                                            prefer=getattr(self.settings, "browser", "auto"))
+                                            prefer=getattr(self.settings, "browser", "auto"),
+                                            url=url or "")
             self.store.save()
             self.bridge.toast.emit(msg, "success" if ok else "error")
             self.bridge.log.emit("info" if ok else "error", msg)
@@ -523,28 +515,24 @@ class MainWindow(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def open_signup_browser(self, fill: dict) -> bool:
-        """Open the in-app sign-up browser (pre-filled). Returns False if unavailable."""
-        from .browser import HAS_WEBENGINE, open_signup
-        if not HAS_WEBENGINE:
+        """Open Roblox's sign-up page pre-filled in the user's external browser and
+        capture the new account's cookie once the person solves the captcha and
+        submits. Returns False if no supported browser is installed."""
+        prefer = getattr(self.settings, "browser", "auto")
+        if not accts._find_browser(prefer):
             return False
 
-        def on_cookie(value: str):
-            # fires on the GUI thread via the cookie store signal
-            def work():
-                try:
-                    acc = self.store.add_by_cookie(value)
-                    self.bridge.acct_login.emit(acc, f"Account created — added {acc.title}")
-                except Exception as e:
-                    self.bridge.log.emit("warn", f"Captured a cookie but couldn't add it: {e}")
-            threading.Thread(target=work, daemon=True).start()
+        def done(acc, msg):
+            if acc:
+                self.bridge.acct_login.emit(acc, msg)
+            else:
+                self.bridge.log.emit("info", msg)
 
-        try:
-            open_signup(self, fill, on_cookie)
-            self.log("info", "Opened the in-app sign-up browser")
-            return True
-        except Exception as e:
-            self.log("warn", f"In-app sign-up browser failed: {e}")
-            return False
+        threading.Thread(
+            target=lambda: accts.signup_capture(self.store, fill, done, self.bridge.log.emit, prefer=prefer),
+            daemon=True).start()
+        self.log("info", "Opened pre-filled sign-up in your browser")
+        return True
 
     def start_browser_login(self):
         if self._login_busy:
@@ -666,11 +654,6 @@ class MainWindow(QMainWindow):
         self.save_settings()
         self.setWindowFlag(Qt.WindowStaysOnTopHint, on)
         self.show()
-        try:
-            from .browser import set_windows_on_top
-            set_windows_on_top(on)
-        except Exception:
-            pass
 
     # ------------------------------------------------------------------ periodic UI refresh
     def _tick(self):
