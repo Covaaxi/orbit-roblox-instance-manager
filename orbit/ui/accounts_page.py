@@ -134,7 +134,16 @@ class AccountCard(QFrame):
         self.name = label(acc.title, "CardTitle")
         self.sub = label(acc.subtitle, "SectionHint")
         col.addWidget(self.name)
-        col.addWidget(self.sub)
+        subrow = QHBoxLayout(); subrow.setContentsMargins(0, 0, 0, 0); subrow.setSpacing(6)
+        subrow.addWidget(self.sub)
+        self.group_chip = QLabel()
+        self.group_chip.setStyleSheet(
+            f"background: {C['surface2']}; color: {C['text2']}; border-radius: 7px; "
+            f"padding: 1px 7px; font-size: 10px; font-weight: 600;")
+        self.group_chip.setVisible(False)
+        subrow.addWidget(self.group_chip)
+        subrow.addStretch(1)
+        col.addLayout(subrow)
         head.addLayout(col, 1)
         self.pill = Pill()
         head.addWidget(self.pill, 0, Qt.AlignTop)
@@ -199,6 +208,7 @@ class AccountCard(QFrame):
         dlg = EditDialog(self, self.acc)
         if dlg.exec() == QDialog.Accepted:
             self.acc.alias, self.acc.description = dlg.alias(), dlg.description()
+            self.acc.group = dlg.group()
             self.app.store.save()
             self.app.refresh_accounts_ui()
 
@@ -210,9 +220,28 @@ class AccountCard(QFrame):
         m.addAction("Rejoin most recent", lambda: self.app.launch_account(
             self.acc, place_id=self.acc.last_place_id, job_id=self.acc.last_job_id)
             if self.acc.last_place_id else self.app.toast("No recent game for this account", "warn"))
+        gm = m.addMenu("Move to group")
+        for g in self.app.store.groups():
+            act = gm.addAction(("✓ " if g == self.acc.group else "    ") + g,
+                               lambda _=False, grp=g: self._set_group(grp))
+        if self.app.store.groups():
+            gm.addSeparator()
+        gm.addAction("New group…", self._new_group)
+        if self.acc.group:
+            gm.addAction("Remove from group", lambda: self._set_group(""))
         m.addSeparator()
         m.addAction("Remove account", self._remove)
         m.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+
+    def _set_group(self, group: str):
+        self.app.store.set_group(self.acc, group)
+        self.app.refresh_accounts_ui()
+
+    def _new_group(self):
+        from PySide6.QtWidgets import QInputDialog
+        name, ok = QInputDialog.getText(self, "New group", "Group name:")
+        if ok and name.strip():
+            self._set_group(name.strip())
 
     def _validate(self):
         def work():
@@ -237,6 +266,8 @@ class AccountCard(QFrame):
         a = self.acc
         self.name.setText(a.title)
         self.sub.setText(a.subtitle)
+        self.group_chip.setText(a.group)
+        self.group_chip.setVisible(bool(a.group))
         self.desc.setText(a.description or "No description")
         self.desc.setVisible(True)
         self.m["id"].setText(a.user_id)
@@ -290,12 +321,20 @@ class EditDialog(BaseDialog):
         super().__init__(parent, "Edit account")
         self._alias = QLineEdit(acc.alias); self._alias.setPlaceholderText(acc.display_name or acc.username)
         self._desc = QPlainTextEdit(acc.description); self._desc.setFixedHeight(96)
+        self._group = QComboBox(); self._group.setEditable(True)
+        self._group.lineEdit().setPlaceholderText("No group")
+        self._group.addItem("")
+        for g in parent.app.store.groups():
+            self._group.addItem(g)
+        self._group.setCurrentText(acc.group)
         field(self.root, "Alias", self._alias, "A friendly name shown instead of the username.")
+        field(self.root, "Group", self._group, "Organise accounts into folders — e.g. “Mains”, “Farm”, “Trading”.")
         field(self.root, "Description", self._desc, "Notes for yourself — what this account is for.")
         self.add_buttons()
 
     def alias(self): return self._alias.text().strip()
     def description(self): return self._desc.toPlainText().strip()
+    def group(self): return self._group.currentText().strip()
 
 
 class AddCookieDialog(BaseDialog):
@@ -531,9 +570,12 @@ class AccountsPage(QWidget):
         bar = QHBoxLayout(); bar.setSpacing(8)
         self.search = QLineEdit(); self.search.setPlaceholderText("Search accounts…")
         self.search.addAction(_act_icon(I["search"]), QLineEdit.LeadingPosition)
-        self.search.textChanged.connect(self._filter)
+        self.search.textChanged.connect(lambda _: self._filter())
         self.search.setFixedWidth(260)
         bar.addWidget(self.search)
+        self.group_filter = QComboBox(); self.group_filter.setMinimumWidth(150)
+        self.group_filter.currentIndexChanged.connect(lambda _: self._filter())
+        bar.addWidget(self.group_filter)
         bar.addStretch(1)
         refresh = button("Refresh status", "ghost", I["refresh"]); refresh.clicked.connect(app.refresh_presence)
         bar.addWidget(refresh)
@@ -616,14 +658,33 @@ class AccountsPage(QWidget):
         self.grid.set_items(ordered)
         self.grid.setVisible(bool(ordered))
         self.empty.setVisible(not ordered)
-        self._filter(self.search.text())
+        self._sync_group_filter()
+        self._filter()
 
-    def _filter(self, text: str):
-        text = text.lower().strip()
+    def _sync_group_filter(self):
+        groups = self.app.store.groups()
+        current = self.group_filter.currentData()
+        self.group_filter.blockSignals(True)
+        self.group_filter.clear()
+        self.group_filter.addItem("All groups", None)
+        for g in groups:
+            self.group_filter.addItem(g, g)
+        if any(not a.group for a in self.app.store.all()) and groups:
+            self.group_filter.addItem("Ungrouped", "")
+        idx = self.group_filter.findData(current)
+        self.group_filter.setCurrentIndex(idx if idx >= 0 else 0)
+        self.group_filter.setVisible(bool(groups))
+        self.group_filter.blockSignals(False)
+
+    def _filter(self):
+        text = self.search.text().lower().strip()
+        grp = self.group_filter.currentData()
         for uid, card in self.cards.items():
             a = card.acc
             hit = not text or text in a.title.lower() or text in a.username.lower() or \
-                text in a.description.lower() or text in a.user_id
+                text in a.description.lower() or text in a.user_id or text in a.group.lower()
+            if grp is not None:
+                hit = hit and (a.group == grp)
             card.setVisible(hit)
 
     def _on_avatar(self, uid: str, img):

@@ -70,6 +70,7 @@ Run `build.bat` (uses PyInstaller and `Orbit.spec`); the result is `dist\Orbit.e
 | **Live status** | Panels show which accounts are **Online / In game (with the game name) / running on this PC**, matched to your local instances by user ID. |
 | **Open in browser** | Opens roblox.com signed in as the account, in its own browser profile (sets the cookie over the DevTools protocol; falls back to copying the cookie). |
 | **Aliases & descriptions** | Give each account a friendly name and a note. |
+| **Groups** | Sort accounts into folders (Mains, Farm, Trading…). A group chip on each card, a group filter, and cards cluster by group — built for large account lists. |
 | **Export** | JSON or CSV (optionally with cookies/passwords), or plain cookie / `username:password` lists. |
 
 ### Creating accounts — and what Orbit will *not* do

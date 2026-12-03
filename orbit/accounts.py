@@ -374,6 +374,15 @@ class AccountStore:
         acc.description = desc.strip()
         self.save()
 
+    def set_group(self, acc: Account, group: str) -> None:
+        acc.group = group.strip()
+        self.save()
+
+    def groups(self) -> list[str]:
+        """Distinct, non-empty group names, sorted."""
+        return sorted({a.group.strip() for a in self.accounts.values() if a.group.strip()},
+                      key=str.lower)
+
     def remove(self, acc: Account) -> None:
         self.accounts.pop(acc.user_id, None)
         self.save()

@@ -79,16 +79,16 @@ win.p_perf.sync_toggles()
 
 # made-up demo accounts (no real IDs, cookies or games)
 demo_accts = [
-    ("300100200", "NovaRunner", "Main", "Primary account — trading hub", now - 60 * 8, "920587237", 2, "Tycoon Sandbox"),
-    ("300100201", "Builder_Mika", "Builder", "Studio & building tests", now - 3600 * 5, "606849621", 1, ""),
-    ("300100202", "FarmBot_01", "Farm 1", "afk coin farm", now - 86400 * 2, "", 0, ""),
-    ("300100203", "PixelPanda_Alt", "", "", now - 60 * 40, "537413528", 2, "Obby Tower 2"),
-    ("300100204", "QuietOtter", "Scout", "scouting alt", 0, "", 0, ""),
-    ("300100205", "LunaByte", "Trader", "limiteds trader", now - 3600 * 30, "2753915549", 1, ""),
+    ("300100200", "NovaRunner", "Main", "Primary account — trading hub", now - 60 * 8, "920587237", 2, "Tycoon Sandbox", "Mains"),
+    ("300100201", "Builder_Mika", "Builder", "Studio & building tests", now - 3600 * 5, "606849621", 1, "", "Mains"),
+    ("300100202", "FarmBot_01", "Farm 1", "afk coin farm", now - 86400 * 2, "", 0, "", "Farm"),
+    ("300100203", "PixelPanda_Alt", "", "", now - 60 * 40, "537413528", 2, "Obby Tower 2", "Farm"),
+    ("300100204", "QuietOtter", "Scout", "scouting alt", 0, "", 0, "", "Trading"),
+    ("300100205", "LunaByte", "Trader", "limiteds trader", now - 3600 * 30, "2753915549", 1, "", "Trading"),
 ]
-for uid, user, alias, desc, last, place, ptype, loc in demo_accts:
+for uid, user, alias, desc, last, place, ptype, loc, group in demo_accts:
     a = Account(user_id=uid, username=user, display_name=user, cookie="x" * 320,
-                alias=alias, description=desc, last_used=last, last_place_id=place)
+                alias=alias, description=desc, last_used=last, last_place_id=place, group=group)
     win.store.accounts[uid] = a
     if ptype:
         win.presence[uid] = {"userId": int(uid), "userPresenceType": ptype, "lastLocation": loc}
