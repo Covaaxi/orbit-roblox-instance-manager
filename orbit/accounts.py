@@ -1014,9 +1014,21 @@ class _MiniWS:
 
 # =========================================================================== signup helper
 ADJ = ["Swift", "Cosmic", "Shadow", "Golden", "Silent", "Crimson", "Frost", "Lunar", "Solar",
-       "Turbo", "Hyper", "Mega", "Neon", "Pixel", "Cyber", "Electric", "Mystic", "Royal"]
+       "Turbo", "Hyper", "Mega", "Neon", "Pixel", "Cyber", "Electric", "Mystic", "Royal",
+       "Savage", "Rapid", "Blazing", "Frozen", "Stealth", "Iron", "Steel", "Phantom", "Rogue",
+       "Noble", "Vivid", "Prime", "Ultra", "Atomic", "Galactic", "Stellar", "Radiant", "Obsidian",
+       "Emerald", "Scarlet", "Azure", "Onyx", "Molten", "Arctic", "Thunder", "Storm", "Ember",
+       "Venom", "Toxic", "Feral", "Primal", "Ancient", "Eternal", "Infinite", "Spectral",
+       "Quantum", "Chrome", "Diamond", "Platinum", "Titan", "Vortex", "Wild", "Dark", "Bright",
+       "Grim", "Fierce", "Rabid", "Sly", "Bold", "Lone", "Elite", "Alpha", "Omega", "Astral"]
 NOUN = ["Falcon", "Tiger", "Wolf", "Dragon", "Comet", "Raptor", "Phoenix", "Panther", "Viper",
-        "Knight", "Ninja", "Pilot", "Ranger", "Hawk", "Fox", "Bear", "Shark", "Eagle"]
+        "Knight", "Ninja", "Pilot", "Ranger", "Hawk", "Fox", "Bear", "Shark", "Eagle",
+        "Cobra", "Lynx", "Jaguar", "Falconer", "Hunter", "Wraith", "Specter", "Reaper", "Warden",
+        "Titan", "Golem", "Griffin", "Hydra", "Kraken", "Basilisk", "Serpent", "Scorpion", "Rhino",
+        "Bison", "Mammoth", "Stallion", "Puma", "Leopard", "Cheetah", "Owl", "Raven", "Crow",
+        "Vulture", "Osprey", "Mantis", "Hornet", "Wasp", "Drake", "Wyvern", "Sentinel", "Guardian",
+        "Vanguard", "Paladin", "Samurai", "Ronin", "Nomad", "Outlaw", "Bandit", "Marauder", "Pirate",
+        "Captain", "Warlock", "Mage", "Templar", "Crusader", "Gladiator", "Warrior", "Rider"]
 
 
 def generate_username(use_letters=True, use_numbers=True, use_underscore=True, existing=frozenset()) -> str:
