@@ -1,0 +1,729 @@
+"""Roblox account manager: local encrypted storage, the web API Orbit needs,
+and per-account game launching.
+
+Everything here concerns the user's *own* accounts. Credentials never leave the
+machine except in requests to Roblox's own servers (auth.roblox.com etc.), and
+they are stored encrypted with Windows DPAPI, tied to the current Windows user.
+"""
+from __future__ import annotations
+
+import base64
+import ctypes
+import json
+import os
+import random
+import re
+import string
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from ctypes import wintypes
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+APP_DIR = Path(os.environ.get("APPDATA", Path.home())) / "Orbit"
+ACCOUNTS_FILE = APP_DIR / "accounts.dat"
+BROWSER_DIR = APP_DIR / "browsers"
+
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36"
+
+PRESENCE = {0: ("Offline", "offline"), 1: ("Online", "online"), 2: ("In game", "ingame"),
+            3: ("In Studio", "studio")}
+
+
+# =========================================================================== DPAPI
+class _BLOB(ctypes.Structure):
+    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+_crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_CRYPTPROTECT_UI_FORBIDDEN = 0x01
+
+
+def _to_blob(data: bytes) -> _BLOB:
+    buf = ctypes.create_string_buffer(bytes(data), len(data))
+    return _BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+
+
+def _from_blob(blob: _BLOB) -> bytes:
+    return ctypes.string_at(blob.pbData, blob.cbData)
+
+
+def dpapi_protect(data: bytes, entropy: bytes = b"Orbit.Accounts.v1") -> bytes:
+    out = _BLOB()
+    if not _crypt32.CryptProtectData(ctypes.byref(_to_blob(data)), "Orbit",
+                                     ctypes.byref(_to_blob(entropy)), None, None,
+                                     _CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out)):
+        raise OSError(ctypes.get_last_error(), "CryptProtectData failed")
+    try:
+        return _from_blob(out)
+    finally:
+        _kernel32.LocalFree(out.pbData)
+
+
+def dpapi_unprotect(data: bytes, entropy: bytes = b"Orbit.Accounts.v1") -> bytes:
+    out = _BLOB()
+    if not _crypt32.CryptUnprotectData(ctypes.byref(_to_blob(data)), None,
+                                       ctypes.byref(_to_blob(entropy)), None, None,
+                                       _CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out)):
+        raise OSError(ctypes.get_last_error(), "CryptUnprotectData failed")
+    try:
+        return _from_blob(out)
+    finally:
+        _kernel32.LocalFree(out.pbData)
+
+
+# =========================================================================== model
+@dataclass
+class Account:
+    user_id: str
+    username: str
+    display_name: str = ""
+    cookie: str = ""                 # .ROBLOSECURITY
+    password: str = ""               # optional, if added by password
+    alias: str = ""
+    description: str = ""
+    added: float = field(default_factory=time.time)
+    last_used: float = 0.0
+    last_place_id: str = ""
+    last_job_id: str = ""
+    group: str = ""
+    # transient (not persisted verbatim but fine to keep)
+    valid: bool = True
+
+    @property
+    def title(self) -> str:
+        return self.alias or self.display_name or self.username
+
+    @property
+    def subtitle(self) -> str:
+        return f"@{self.username}" if (self.alias or self.display_name) else f"ID {self.user_id}"
+
+
+class CaptchaRequired(Exception):
+    """Raised when Roblox answers a password login with an Arkose challenge."""
+
+
+class LoginError(Exception):
+    pass
+
+
+# =========================================================================== web api
+class RobloxWeb:
+    """Minimal Roblox web client. One instance is shared; it caches a CSRF token."""
+
+    def __init__(self):
+        self._csrf = ""
+        self._lock = threading.Lock()
+
+    # ---- low level -------------------------------------------------------
+    def _request(self, method: str, url: str, cookie: str = "", csrf: str = "",
+                 body: dict | None = None, extra: dict | None = None, timeout: float = 15):
+        headers = {"User-Agent": UA, "Accept": "application/json"}
+        if cookie:
+            headers["Cookie"] = f".ROBLOSECURITY={cookie}"
+        if csrf:
+            headers["X-CSRF-TOKEN"] = csrf
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body).encode()
+        else:
+            data = None
+        if extra:
+            headers.update(extra)
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout)
+            return resp.status, dict(resp.headers), resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read()
+
+    def csrf(self, cookie: str) -> str:
+        """Fetch (and cache) an X-CSRF-TOKEN for this cookie."""
+        with self._lock:
+            status, headers, _ = self._request("POST", "https://auth.roblox.com/v2/logout", cookie=cookie)
+            token = headers.get("x-csrf-token") or headers.get("X-CSRF-TOKEN") or ""
+            if token:
+                self._csrf = token
+            return self._csrf
+
+    # ---- account identity ------------------------------------------------
+    def whoami(self, cookie: str) -> dict:
+        """Returns {id, name, displayName} for the cookie, or raises LoginError."""
+        status, _, body = self._request("GET", "https://users.roblox.com/v1/users/authenticated", cookie=cookie)
+        if status != 200:
+            raise LoginError("Cookie is invalid or expired")
+        return json.loads(body)
+
+    def thumbnail_url(self, user_id: str) -> str | None:
+        url = (f"https://thumbnails.roblox.com/v1/users/avatar-headshot"
+               f"?userIds={user_id}&size=150x150&format=Png&isCircular=false")
+        status, _, body = self._request("GET", url)
+        if status != 200:
+            return None
+        data = json.loads(body).get("data") or []
+        return data[0].get("imageUrl") if data else None
+
+    def presence(self, user_ids: list[str], cookie: str) -> dict[str, dict]:
+        if not user_ids:
+            return {}
+        csrf = self.csrf(cookie)
+        status, _, body = self._request("POST", "https://presence.roblox.com/v1/presence/users",
+                                        cookie=cookie, csrf=csrf,
+                                        body={"userIds": [int(u) for u in user_ids]})
+        if status != 200:
+            return {}
+        out = {}
+        for p in json.loads(body).get("userPresences", []):
+            out[str(p.get("userId"))] = p
+        return out
+
+    # ---- login -----------------------------------------------------------
+    def login_password(self, username: str, password: str) -> str:
+        """Attempt username/password login. Returns the .ROBLOSECURITY cookie.
+
+        Roblox almost always answers with an Arkose (FunCaptcha) challenge now;
+        when it does we raise CaptchaRequired so the UI can fall back to solving
+        it in a real browser. We never try to defeat the challenge.
+        """
+        csrf = ""
+        for attempt in range(2):
+            status, headers, body = self._request(
+                "POST", "https://auth.roblox.com/v2/login", csrf=csrf,
+                body={"ctype": "Username", "cvalue": username, "password": password})
+            if status == 403 and (headers.get("x-csrf-token") or headers.get("X-CSRF-TOKEN")) and attempt == 0:
+                csrf = headers.get("x-csrf-token") or headers.get("X-CSRF-TOKEN")
+                continue
+            if status == 200:
+                cookie = _extract_cookie(headers.get("Set-Cookie", ""))
+                if cookie:
+                    return cookie
+                raise LoginError("Logged in but no cookie was returned")
+            # challenge?
+            if headers.get("rblx-challenge-id") or headers.get("rblx-challenge-type") or status in (403, 429):
+                txt = body.decode("utf-8", "ignore").lower()
+                if "captcha" in txt or "challenge" in txt or headers.get("rblx-challenge-id"):
+                    raise CaptchaRequired()
+                raise LoginError(_first_error(body) or f"Login failed (HTTP {status})")
+            raise LoginError(_first_error(body) or f"Login failed (HTTP {status})")
+        raise CaptchaRequired()
+
+    # ---- launching -------------------------------------------------------
+    def auth_ticket(self, cookie: str) -> str:
+        csrf = self.csrf(cookie)
+        status, headers, _ = self._request(
+            "POST", "https://auth.roblox.com/v1/authentication-ticket/", cookie=cookie, csrf=csrf,
+            body={}, extra={"Referer": "https://www.roblox.com/", "Origin": "https://www.roblox.com"})
+        ticket = headers.get("rbx-authentication-ticket") or headers.get("Rbx-Authentication-Ticket")
+        if not ticket:
+            raise LoginError("Could not get an authentication ticket (cookie may be expired)")
+        return ticket
+
+    def build_launch_uri(self, ticket: str, place_id: str = "", job_id: str = "",
+                         access_code: str = "", link_code: str = "") -> str:
+        btid = random.randint(10_000_000, 1_000_000_000_000)
+        base = "https://assetgame.roblox.com/game/PlaceLauncher.ashx"
+        q = {"browserTrackerId": btid, "placeId": place_id, "isPlayTogetherGame": "false"}
+        if access_code or link_code:
+            q["request"] = "RequestPrivateGame"
+            if access_code:
+                q["accessCode"] = access_code
+            if link_code:
+                q["linkCode"] = link_code
+        elif job_id:
+            q["request"] = "RequestGameJob"
+            q["gameId"] = job_id
+        else:
+            q["request"] = "RequestGame"
+        launcher = base + "?" + urllib.parse.urlencode(q)
+        parts = [
+            "roblox-player:1",
+            "launchmode:play",
+            f"gameinfo:{ticket}",
+            f"launchtime:{int(time.time() * 1000)}",
+            f"placelauncherurl:{urllib.parse.quote(launcher, safe='')}",
+            f"browsertrackerid:{btid}",
+            "robloxLocale:en_us",
+            "gameLocale:en_us",
+            "channel:",
+        ]
+        return "+".join(parts)
+
+    def launch(self, account: Account, place_id: str = "", job_id: str = "",
+               access_code: str = "", link_code: str = "") -> None:
+        ticket = self.auth_ticket(account.cookie)
+        uri = self.build_launch_uri(ticket, place_id, job_id, access_code, link_code)
+        account.last_used = time.time()
+        if place_id:
+            account.last_place_id = place_id
+            account.last_job_id = job_id
+        ctypes.windll.shell32.ShellExecuteW(None, "open", uri, None, None, 1)
+
+
+def _extract_cookie(set_cookie: str) -> str:
+    m = re.search(r"\.ROBLOSECURITY=([^;]+)", set_cookie or "")
+    return m.group(1) if m else ""
+
+
+def _first_error(body: bytes) -> str:
+    try:
+        errs = json.loads(body).get("errors") or []
+        return errs[0].get("message", "") if errs else ""
+    except Exception:
+        return ""
+
+
+# =========================================================================== store
+class AccountStore:
+    def __init__(self, logger=None):
+        self.accounts: dict[str, Account] = {}   # user_id -> Account
+        self._log = logger or (lambda lvl, msg: None)
+        self.web = RobloxWeb()
+
+    # ---- persistence -----------------------------------------------------
+    def load(self) -> None:
+        if not ACCOUNTS_FILE.exists():
+            return
+        try:
+            raw = ACCOUNTS_FILE.read_bytes()
+            data = json.loads(dpapi_unprotect(raw).decode("utf-8"))
+            for a in data.get("accounts", []):
+                known = {k: v for k, v in a.items() if k in Account.__dataclass_fields__}
+                acc = Account(**known)
+                self.accounts[acc.user_id] = acc
+            self._log("info", f"Loaded {len(self.accounts)} account(s)")
+        except Exception as e:
+            self._log("error", f"Could not read accounts file: {e}")
+
+    def save(self) -> None:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {"version": 1, "accounts": [asdict(a) for a in self.accounts.values()]}
+        blob = dpapi_protect(json.dumps(payload).encode("utf-8"))
+        tmp = ACCOUNTS_FILE.with_suffix(".tmp")
+        tmp.write_bytes(blob)
+        os.replace(tmp, ACCOUNTS_FILE)
+
+    # ---- adding ----------------------------------------------------------
+    def add_by_cookie(self, cookie: str, alias: str = "", description: str = "") -> Account:
+        cookie = _clean_cookie(cookie)
+        info = self.web.whoami(cookie)
+        uid = str(info["id"])
+        acc = self.accounts.get(uid) or Account(user_id=uid, username=info["name"])
+        acc.username = info["name"]
+        acc.display_name = info.get("displayName", "") or info["name"]
+        acc.cookie = cookie
+        acc.valid = True
+        if alias:
+            acc.alias = alias
+        if description:
+            acc.description = description
+        self.accounts[uid] = acc
+        self.save()
+        self._log("success", f"Added {acc.title}")
+        return acc
+
+    def add_by_password(self, username: str, password: str, alias: str = "", description: str = "") -> Account:
+        cookie = self.web.login_password(username, password)
+        acc = self.add_by_cookie(cookie, alias, description)
+        acc.password = password
+        self.save()
+        return acc
+
+    def import_text(self, text: str) -> tuple[int, int, list[str]]:
+        """Import many lines of `.ROBLOSECURITY` cookies or `username:password`.
+
+        Returns (added, failed, messages). Password lines that hit a captcha are
+        reported so the user can finish them in a browser.
+        """
+        added = failed = 0
+        msgs: list[str] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                if "_|WARNING:-DO-NOT-SHARE" in line or line.startswith(".ROBLOSECURITY") or len(line) > 200:
+                    self.add_by_cookie(line)
+                    added += 1
+                elif ":" in line:
+                    user, pwd = line.split(":", 1)
+                    self.add_by_password(user.strip(), pwd.strip())
+                    added += 1
+                else:
+                    failed += 1
+                    msgs.append(f"Skipped unrecognised line: {line[:24]}…")
+            except CaptchaRequired:
+                failed += 1
+                msgs.append(f"{line.split(':')[0][:20]}: needs a captcha — add it with “Log in (browser)”")
+            except Exception as e:
+                failed += 1
+                msgs.append(f"{line[:20]}…: {e}")
+        if added:
+            self.save()
+        return added, failed, msgs
+
+    # ---- editing ---------------------------------------------------------
+    def set_alias(self, acc: Account, alias: str) -> None:
+        acc.alias = alias.strip()
+        self.save()
+
+    def set_description(self, acc: Account, desc: str) -> None:
+        acc.description = desc.strip()
+        self.save()
+
+    def remove(self, acc: Account) -> None:
+        self.accounts.pop(acc.user_id, None)
+        self.save()
+        self._log("warn", f"Removed {acc.title}")
+
+    def refresh_validity(self, acc: Account) -> bool:
+        try:
+            info = self.web.whoami(acc.cookie)
+            acc.username = info["name"]
+            acc.display_name = info.get("displayName", "") or info["name"]
+            acc.valid = True
+        except Exception:
+            acc.valid = False
+        return acc.valid
+
+    # ---- export ----------------------------------------------------------
+    def all(self) -> list[Account]:
+        return sorted(self.accounts.values(), key=lambda a: (a.group, a.title.lower()))
+
+    def export(self, path: str, fmt: str, include_cookies: bool, include_passwords: bool) -> None:
+        accs = self.all()
+        p = Path(path)
+        if fmt == "json":
+            out = []
+            for a in accs:
+                d = {"user_id": a.user_id, "username": a.username, "display_name": a.display_name,
+                     "alias": a.alias, "description": a.description, "group": a.group}
+                if include_cookies:
+                    d["cookie"] = a.cookie
+                if include_passwords:
+                    d["password"] = a.password
+                out.append(d)
+            p.write_text(json.dumps(out, indent=2), "utf-8")
+        elif fmt == "csv":
+            import csv
+            cols = ["user_id", "username", "display_name", "alias", "description", "group"]
+            if include_passwords:
+                cols.append("password")
+            if include_cookies:
+                cols.append("cookie")
+            with open(p, "w", newline="", encoding="utf-8") as f:
+                wtr = csv.writer(f)
+                wtr.writerow(cols)
+                for a in accs:
+                    wtr.writerow([getattr(a, c) for c in cols])
+        elif fmt == "cookies":
+            p.write_text("\n".join(a.cookie for a in accs if a.cookie), "utf-8")
+        elif fmt == "userpass":
+            p.write_text("\n".join(f"{a.username}:{a.password}" for a in accs if a.password), "utf-8")
+
+
+def _clean_cookie(cookie: str) -> str:
+    cookie = cookie.strip()
+    m = re.search(r"\.ROBLOSECURITY=([^;]+)", cookie)
+    if m:
+        cookie = m.group(1)
+    return cookie.strip().strip('"')
+
+
+# =========================================================================== open in browser
+def _find_browser() -> tuple[str, str] | None:
+    """Returns (path, kind) for Chrome or Edge, if installed."""
+    pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+    pfx86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    local = os.environ.get("LOCALAPPDATA", "")
+    candidates = [
+        (rf"{pf}\Google\Chrome\Application\chrome.exe", "chrome"),
+        (rf"{pfx86}\Google\Chrome\Application\chrome.exe", "chrome"),
+        (rf"{local}\Google\Chrome\Application\chrome.exe", "chrome"),
+        (rf"{pfx86}\Microsoft\Edge\Application\msedge.exe", "edge"),
+        (rf"{pf}\Microsoft\Edge\Application\msedge.exe", "edge"),
+    ]
+    for path, kind in candidates:
+        if os.path.exists(path):
+            return path, kind
+    return None
+
+
+def open_in_browser(account: Account, log=lambda l, m: None) -> tuple[bool, str]:
+    """Open roblox.com signed in as this account, in its own browser profile.
+
+    Uses the browser's DevTools protocol to set the account cookie, which is the
+    only way to place an httpOnly cookie. Falls back to opening the profile and
+    copying the cookie to the clipboard if the protocol handshake fails.
+    """
+    import socket
+    import subprocess
+
+    found = _find_browser()
+    if not found:
+        return False, "No Chrome or Edge found to open the account in"
+    path, kind = found
+    profile = BROWSER_DIR / account.user_id
+    profile.mkdir(parents=True, exist_ok=True)
+    port = _free_port()
+    args = [path, f"--user-data-dir={profile}", f"--remote-debugging-port={port}",
+            "--no-first-run", "--no-default-browser-check", "--new-window", "about:blank"]
+    try:
+        subprocess.Popen(args, close_fds=True)
+    except OSError as e:
+        return False, f"Could not start {kind}: {e}"
+
+    ws_url = None
+    for _ in range(40):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as r:
+                ws_url = json.loads(r.read()).get("webSocketDebuggerUrl")
+            if ws_url:
+                break
+        except Exception:
+            time.sleep(0.25)
+    if not ws_url:
+        _copy_clipboard(account.cookie)
+        return True, f"Opened {kind}; cookie copied to clipboard (couldn't auto-sign-in)"
+
+    try:
+        ws = _MiniWS(ws_url)
+        ws.call("Target.setDiscoverTargets", {"discover": True})
+        # create a fresh tab we control
+        res = ws.call("Target.createTarget", {"url": "about:blank"})
+        target_id = res["result"]["targetId"]
+        attach = ws.call("Target.attachToTarget", {"targetId": target_id, "flatten": True})
+        session = attach["result"]["sessionId"]
+        ws.call("Network.setCookie", {
+            "name": ".ROBLOSECURITY", "value": account.cookie, "domain": ".roblox.com",
+            "path": "/", "secure": True, "httpOnly": True, "sameSite": "Lax",
+            "expires": time.time() + 86400 * 365,
+        }, session=session)
+        ws.call("Page.navigate", {"url": "https://www.roblox.com/home"}, session=session)
+        ws.close()
+        account.last_used = time.time()
+        return True, f"Opened {account.title} in {kind}"
+    except Exception as e:
+        _copy_clipboard(account.cookie)
+        return True, f"Opened {kind}; cookie copied to clipboard ({e})"
+
+
+def _free_port() -> int:
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def _copy_clipboard(text: str) -> None:
+    try:
+        import subprocess
+        subprocess.run(["clip"], input=text.encode("utf-16"), check=False)
+    except Exception:
+        pass
+
+
+def login_capture(store: "AccountStore", on_result, log=lambda l, m: None,
+                  timeout: float = 300, stop_flag=None) -> None:
+    """Open Roblox's login page in a browser, wait for the user to sign in
+    (solving any captcha themselves), then capture the resulting cookie and add
+    the account. Runs synchronously — call it on a worker thread.
+    """
+    import subprocess
+
+    found = _find_browser()
+    if not found:
+        on_result(None, "No Chrome or Edge found for browser login")
+        return
+    path, kind = found
+    profile = BROWSER_DIR / "_login"
+    profile.mkdir(parents=True, exist_ok=True)
+    port = _free_port()
+    args = [path, f"--user-data-dir={profile}", f"--remote-debugging-port={port}",
+            "--no-first-run", "--no-default-browser-check", "--new-window",
+            "https://www.roblox.com/login"]
+    try:
+        subprocess.Popen(args, close_fds=True)
+    except OSError as e:
+        on_result(None, f"Could not start {kind}: {e}")
+        return
+
+    ws_url = None
+    for _ in range(40):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as r:
+                ws_url = json.loads(r.read()).get("webSocketDebuggerUrl")
+            if ws_url:
+                break
+        except Exception:
+            time.sleep(0.3)
+    if not ws_url:
+        on_result(None, f"Opened {kind}, but couldn't read its login cookie automatically")
+        return
+
+    log("info", "Waiting for you to sign in in the browser…")
+    try:
+        ws = _MiniWS(ws_url)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if stop_flag is not None and stop_flag():
+                ws.close()
+                on_result(None, "Browser login cancelled")
+                return
+            res = ws.call("Storage.getCookies", {})
+            for c in res.get("result", {}).get("cookies", []):
+                if c.get("name") == ".ROBLOSECURITY" and len(c.get("value", "")) > 100:
+                    try:
+                        acc = store.add_by_cookie(c["value"])
+                        ws.close()
+                        on_result(acc, f"Signed in as {acc.title}")
+                        return
+                    except Exception:
+                        pass  # cookie not ready yet
+            time.sleep(2)
+        ws.close()
+        on_result(None, "Login timed out — no sign-in detected")
+    except Exception as e:
+        on_result(None, f"Browser login failed: {e}")
+
+
+class _MiniWS:
+    """A tiny synchronous WebSocket client (stdlib only) for the DevTools protocol."""
+
+    def __init__(self, url: str):
+        import socket
+        self._id = 0
+        u = urllib.parse.urlparse(url)
+        host, port = u.hostname, u.port or 80
+        self.sock = socket.create_connection((host, port), timeout=5)
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = (f"GET {u.path or '/'} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\n"
+               f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+        self.sock.sendall(req.encode())
+        self._buf = b""
+        while b"\r\n\r\n" not in self._buf:
+            self._buf += self.sock.recv(4096)
+        self._buf = self._buf.split(b"\r\n\r\n", 1)[1]
+
+    def _send(self, payload: bytes) -> None:
+        header = bytearray([0x81])  # FIN + text
+        mask = os.urandom(4)
+        n = len(payload)
+        if n < 126:
+            header.append(0x80 | n)
+        elif n < 65536:
+            header.append(0x80 | 126)
+            header += n.to_bytes(2, "big")
+        else:
+            header.append(0x80 | 127)
+            header += n.to_bytes(8, "big")
+        header += mask
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        self.sock.sendall(bytes(header) + masked)
+
+    def _recv(self) -> bytes:
+        def read(n):
+            while len(self._buf) < n:
+                self._buf += self.sock.recv(4096)
+            out, self._buf = self._buf[:n], self._buf[n:]
+            return out
+        b0, b1 = read(2)
+        length = b1 & 0x7F
+        if length == 126:
+            length = int.from_bytes(read(2), "big")
+        elif length == 127:
+            length = int.from_bytes(read(8), "big")
+        return read(length)
+
+    def call(self, method: str, params: dict, session: str = "") -> dict:
+        self._id += 1
+        msg = {"id": self._id, "method": method, "params": params}
+        if session:
+            msg["sessionId"] = session
+        self._send(json.dumps(msg).encode())
+        for _ in range(40):
+            data = json.loads(self._recv())
+            if data.get("id") == self._id:
+                return data
+        return {}
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+# =========================================================================== signup helper
+ADJ = ["Swift", "Cosmic", "Shadow", "Golden", "Silent", "Crimson", "Frost", "Lunar", "Solar",
+       "Turbo", "Hyper", "Mega", "Neon", "Pixel", "Cyber", "Electric", "Mystic", "Royal"]
+NOUN = ["Falcon", "Tiger", "Wolf", "Dragon", "Comet", "Raptor", "Phoenix", "Panther", "Viper",
+        "Knight", "Ninja", "Pilot", "Ranger", "Hawk", "Fox", "Bear", "Shark", "Eagle"]
+
+
+def generate_username(use_letters=True, use_numbers=True, use_underscore=True, existing=frozenset()) -> str:
+    for _ in range(200):
+        parts = []
+        if use_letters:
+            parts.append(random.choice(ADJ) + random.choice(NOUN))
+        else:
+            parts.append("".join(random.choice(string.digits) for _ in range(6)))
+        if use_underscore and use_letters:
+            parts.insert(1, "_")
+        if use_numbers:
+            parts.append(str(random.randint(1, 9999)))
+        name = "".join(parts)[:20]
+        if name.lower() not in {e.lower() for e in existing}:
+            return name
+    return "OrbitUser" + str(random.randint(1000, 9999999))
+
+
+def generate_password(length: int = 14) -> str:
+    pools = [string.ascii_uppercase, string.ascii_lowercase, string.digits, "!@#$%^&*-_?"]
+    while True:
+        chars = [random.choice(p) for p in pools]
+        chars += [random.choice("".join(pools)) for _ in range(length - len(pools))]
+        random.shuffle(chars)
+        pw = "".join(chars)
+        # Roblox rejects passwords that contain the obvious weak patterns
+        if not re.search(r"(.)\1\1", pw):
+            return pw
+
+
+def random_birthday_21_plus() -> tuple[int, int, int]:
+    """A random date of birth between 21 and 45 years ago. (year, month, day)"""
+    today = time.localtime()
+    age = random.randint(21, 45)
+    year = today.tm_year - age
+    month = random.randint(1, 12)
+    day = random.randint(1, 28)
+    return year, month, day
+
+
+def is_21_plus(year: int, month: int, day: int) -> bool:
+    t = time.localtime()
+    age = t.tm_year - year - ((t.tm_mon, t.tm_mday) < (month, day))
+    return age >= 21
+
+
+def signup_url(username: str = "", birthday: tuple[int, int, int] | None = None, gender: str = "") -> str:
+    """URL of Roblox's own sign-up page, pre-filled where the site allows it.
+
+    Orbit never submits this form or solves the captcha — the person completes
+    and verifies the account themselves. This only saves typing.
+    """
+    params = {}
+    if username:
+        params["username"] = username
+    if birthday:
+        y, m, d = birthday
+        params["birthday"] = f"{y:04d}-{m:02d}-{d:02d}"
+    if gender:
+        params["gender"] = gender
+    base = "https://www.roblox.com/CreateAccount"
+    return base + ("?" + urllib.parse.urlencode(params) if params else "")

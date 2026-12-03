@@ -5,9 +5,13 @@ Usage: python tools/make_screenshots.py docs/screenshots
 import sys, os, time
 sys.path.insert(0, os.getcwd())
 from orbit import win32 as w; w.enable_dpi_awareness()
-from orbit import extras
+from orbit import extras, accounts
 extras.Settings.save = lambda self: None            # never touch the real settings file
 extras.Settings.load = classmethod(lambda cls: cls(multi_instance=True, hotkeys_enabled=True))
+accounts.AccountStore.load = lambda self: None      # never read the real accounts file
+accounts.AccountStore.save = lambda self: None
+accounts.RobloxWeb.thumbnail_url = lambda self, uid: None   # no network for demo avatars
+accounts.RobloxWeb.presence = lambda self, ids, cookie: {}  # keep the injected demo presence
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QWidget
@@ -17,6 +21,7 @@ import orbit.ui.pages as _pages
 _pages.SETTINGS_FILE = r'%APPDATA%\Orbit\settings.json'
 from orbit.ui.main_window import MainWindow
 from orbit.ui.pages import InstanceCard
+from orbit.accounts import Account
 from orbit.ui.theme import stylesheet, ui_font
 
 out = sys.argv[1]
@@ -72,7 +77,24 @@ for lvl, msg in [("info", "Orbit started – scanning for Roblox clients"),
     win.p_activity.add(lvl, msg)
 win.p_perf.sync_toggles()
 
-names = ["instances", "antiafk", "performance", "activity", "settings"]
+# made-up demo accounts (no real IDs, cookies or games)
+demo_accts = [
+    ("300100200", "NovaRunner", "Main", "Primary account — trading hub", now - 60 * 8, "920587237", 2, "Tycoon Sandbox"),
+    ("300100201", "Builder_Mika", "Builder", "Studio & building tests", now - 3600 * 5, "606849621", 1, ""),
+    ("300100202", "FarmBot_01", "Farm 1", "afk coin farm", now - 86400 * 2, "", 0, ""),
+    ("300100203", "PixelPanda_Alt", "", "", now - 60 * 40, "537413528", 2, "Obby Tower 2"),
+    ("300100204", "QuietOtter", "Scout", "scouting alt", 0, "", 0, ""),
+    ("300100205", "LunaByte", "Trader", "limiteds trader", now - 3600 * 30, "2753915549", 1, ""),
+]
+for uid, user, alias, desc, last, place, ptype, loc in demo_accts:
+    a = Account(user_id=uid, username=user, display_name=user, cookie="x" * 320,
+                alias=alias, description=desc, last_used=last, last_place_id=place)
+    win.store.accounts[uid] = a
+    if ptype:
+        win.presence[uid] = {"userId": int(uid), "userPresenceType": ptype, "lastLocation": loc}
+win.refresh_accounts_ui()
+
+names = ["instances", "accounts", "antiafk", "performance", "activity", "settings"]
 def snap(i=0):
     if i < len(names):
         win.nav_buttons[i].click(); win._tick()

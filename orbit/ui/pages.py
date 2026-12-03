@@ -35,7 +35,11 @@ def fmt_ago(ts: float | None) -> str:
         return f"{s}s ago"
     if s < 3600:
         return f"{s // 60}m ago"
-    return f"{s // 3600}h {s % 3600 // 60}m ago"
+    if s < 86400:
+        return f"{s // 3600}h {s % 3600 // 60}m ago"
+    if s < 86400 * 30:
+        return f"{s // 86400}d ago"
+    return f"{s // (86400 * 30)}mo ago"
 
 
 def fmt_dur(s: float) -> str:

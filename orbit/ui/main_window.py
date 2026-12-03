@@ -10,10 +10,13 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QHBoxLayout, QMainWin
                                QMessageBox, QPushButton, QStackedWidget, QSystemTrayIcon,
                                QVBoxLayout, QWidget)
 
+from .. import accounts as accts
 from .. import win32 as w
+from ..accounts import Account, CaptchaRequired
 from ..antiafk import AntiAFKEngine
 from ..extras import DEFAULT_HOTKEYS, HotkeyThread, MultiInstance, Settings
 from ..instances import InstanceManager, RobloxInstance
+from .accounts_page import AccountsPage
 from .pages import (ActivityPage, AfkPage, InstanceCard, InstancesPage, PerformancePage,
                     SettingsPage)
 from .theme import C, I, icon_font
@@ -27,12 +30,15 @@ class Bridge(QObject):
     cycle_start = Signal()
     cycle_end = Signal(int, int)
     hotkey = Signal(str)
+    toast = Signal(str, str)
+    accounts = Signal()
+    acct_login = Signal(object, str)
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Orbit — Roblox Instance Manager")
+        self.setWindowTitle("Orbit — Roblox Manager")
         self.setWindowIcon(logo_icon())
         self.resize(1320, 860)
         self.setMinimumSize(1060, 700)
@@ -43,6 +49,9 @@ class MainWindow(QMainWindow):
         self.bridge.cycle_start.connect(lambda: self.toast("Interacting with instances…", "info"))
         self.bridge.cycle_end.connect(self._on_cycle_end)
         self.bridge.hotkey.connect(self._on_hotkey)
+        self.bridge.toast.connect(self.toast)
+        self.bridge.accounts.connect(self.refresh_accounts_ui)
+        self.bridge.acct_login.connect(self._on_login_result)
 
         self.settings = Settings.load()
         s = self.settings
@@ -61,6 +70,11 @@ class MainWindow(QMainWindow):
         self.engine.restore_focus = s.afk_restore_focus
         self.engine.on_cycle_start = self.bridge.cycle_start.emit
         self.engine.on_cycle_end = self.bridge.cycle_end.emit
+
+        self.store = accts.AccountStore(logger=self.bridge.log.emit)
+        self.presence: dict[str, dict] = {}
+        self._presence_counter = 0
+        self._login_busy = False
 
         self.multi = MultiInstance()
         self.hotkeys: HotkeyThread | None = None
@@ -89,7 +103,10 @@ class MainWindow(QMainWindow):
         self.ui_timer.timeout.connect(self._tick)
         self.ui_timer.start(500)
         self.log("info", "Orbit started – scanning for Roblox clients")
+        self.store.load()
+        self.refresh_accounts_ui()
         QTimer.singleShot(50, self.rescan)
+        QTimer.singleShot(800, self.refresh_presence)
 
     # ------------------------------------------------------------------ layout
     def _build(self):
@@ -114,7 +131,7 @@ class MainWindow(QMainWindow):
         t = label("Orbit")
         t.setStyleSheet("font-size: 18px; font-weight: 700;")
         bcol.addWidget(t)
-        bcol.addWidget(label("Instance Manager", "SectionHint"))
+        bcol.addWidget(label("Roblox Manager", "SectionHint"))
         brand.addLayout(bcol, 1)
         sl.addLayout(brand)
         sl.addSpacing(22)
@@ -123,6 +140,7 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.p_instances = InstancesPage(self)
+        self.p_accounts = AccountsPage(self)
         self.p_afk = AfkPage(self)
         self.p_perf = PerformancePage(self)
         self.p_activity = ActivityPage(self)
@@ -131,6 +149,7 @@ class MainWindow(QMainWindow):
         self.nav_buttons: list[QPushButton] = []
         for k, (glyph, text, page) in enumerate([
             (I["game"], "Instances", self.p_instances),
+            (I["people"], "Accounts", self.p_accounts),
             (I["timer"], "Anti-AFK", self.p_afk),
             (I["speed"], "Performance", self.p_perf),
             (I["history"], "Activity", self.p_activity),
@@ -153,12 +172,16 @@ class MainWindow(QMainWindow):
             tx.setStyleSheet("font-weight: 500; background: transparent;")
             bl.addWidget(ic)
             bl.addWidget(tx, 1)
-            if text == "Instances":
-                self.nav_count = label("0")
-                self.nav_count.setAttribute(Qt.WA_TransparentForMouseEvents)
-                self.nav_count.setStyleSheet(f"background: {C['surface3']}; border-radius: 9px; padding: 1px 8px;"
-                                             f"font-size: 11px; font-weight: 700; color: {C['text2']};")
-                bl.addWidget(self.nav_count)
+            if text in ("Instances", "Accounts"):
+                badge = label("0")
+                badge.setAttribute(Qt.WA_TransparentForMouseEvents)
+                badge.setStyleSheet(f"background: {C['surface3']}; border-radius: 9px; padding: 1px 8px;"
+                                    f"font-size: 11px; font-weight: 700; color: {C['text2']};")
+                bl.addWidget(badge)
+                if text == "Instances":
+                    self.nav_count = badge
+                else:
+                    self.nav_count_acct = badge
             b.clicked.connect(lambda _=False, i=k: self.stack.setCurrentIndex(i))
             self.nav.addButton(b, k)
             self.nav_buttons.append(b)
@@ -186,7 +209,7 @@ class MainWindow(QMainWindow):
 
     def _build_tray(self):
         self.tray = QSystemTrayIcon(logo_icon(), self)
-        self.tray.setToolTip("Orbit — Roblox Instance Manager")
+        self.tray.setToolTip("Orbit — Roblox Manager")
         m = QMenu()
         m.addAction("Open Orbit", self._show_from_tray)
         m.addSeparator()
@@ -366,6 +389,128 @@ class MainWindow(QMainWindow):
             return
         self.engine.run_now(targets)
 
+    # ------------------------------------------------------------------ accounts
+    def refresh_accounts_ui(self):
+        self.p_accounts.rebuild()
+        self.p_accounts.tick()
+        if hasattr(self, "nav_count_acct"):
+            self.nav_count_acct.setText(str(len(self.store.all())))
+
+    def account_status(self, acc: Account) -> str:
+        if not acc.valid:
+            return "invalid"
+        p = self.presence.get(acc.user_id)
+        if p and p.get("userPresenceType") == 2:
+            return "ingame"
+        if self.is_running_locally(acc):
+            return "running"
+        if p:
+            return {1: "online", 3: "studio", 0: "offline"}.get(p.get("userPresenceType"), "offline")
+        return "unknown"
+
+    def presence_location(self, acc: Account) -> str:
+        p = self.presence.get(acc.user_id) or {}
+        return p.get("lastLocation", "") if p.get("userPresenceType") == 2 else ""
+
+    def is_running_locally(self, acc: Account) -> bool:
+        return any(i.user_id == acc.user_id for i in self.manager.all())
+
+    def refresh_presence(self):
+        accs = self.store.all()
+        cookie = next((a.cookie for a in accs if a.cookie and a.valid), "")
+        if not cookie or not accs:
+            return
+
+        def work():
+            try:
+                pres = self.store.web.presence([a.user_id for a in accs], cookie)
+                self.presence.update(pres)
+            except Exception:
+                pass
+            self.bridge.accounts.emit()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def launch_account(self, acc: Account, place_id="", job_id="", access_code="", link_code=""):
+        self.toast(f"Launching {acc.title}…", "info")
+
+        def work():
+            try:
+                self.store.web.launch(acc, place_id, job_id, access_code, link_code)
+                self.store.save()
+                self.bridge.toast.emit(f"Launched {acc.title}", "success")
+                self.bridge.log.emit("success", f"Launched {acc.title}"
+                                     + (f" → place {place_id}" if place_id else ""))
+                self.bridge.accounts.emit()
+            except Exception as e:
+                self.bridge.log.emit("error", f"Launch failed for {acc.title}: {e}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def open_account_browser(self, acc: Account):
+        self.toast(f"Opening {acc.title} in a browser…", "info")
+
+        def work():
+            ok, msg = accts.open_in_browser(acc, self.bridge.log.emit)
+            self.store.save()
+            self.bridge.toast.emit(msg, "success" if ok else "error")
+            self.bridge.log.emit("info" if ok else "error", msg)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def start_browser_login(self):
+        if self._login_busy:
+            self.toast("A browser login is already open", "warn")
+            return
+        self._login_busy = True
+        self.toast("Opening a browser — sign in to add the account", "info")
+        found = accts._find_browser()
+        if not found:
+            self._login_busy = False
+            self.toast("Install Chrome or Edge to use browser login, or paste a cookie instead", "warn")
+            return
+
+        def done(acc, msg):
+            self.bridge.acct_login.emit(acc, msg)
+
+        threading.Thread(target=lambda: accts.login_capture(self.store, done, self.bridge.log.emit),
+                         daemon=True).start()
+
+    def _on_login_result(self, acc, msg: str):
+        self._login_busy = False
+        if acc:
+            self.toast(msg, "success")
+            self.refresh_accounts_ui()
+            self.refresh_presence()
+        else:
+            self.toast(msg, "warn")
+        self.log("info", msg)
+
+    def add_account_async(self, fn):
+        def work():
+            try:
+                fn()
+                self.bridge.toast.emit("Account added", "success")
+                self.bridge.accounts.emit()
+            except CaptchaRequired:
+                self.bridge.toast.emit("Roblox wants a captcha — use “Log in (browser)” instead", "warn")
+            except Exception as e:
+                self.bridge.toast.emit(f"Could not add account: {e}", "error")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def import_accounts_async(self, text: str):
+        def work():
+            added, failed, msgs = self.store.import_text(text)
+            for mmsg in msgs[:6]:
+                self.bridge.log.emit("warn", mmsg)
+            lvl = "success" if added and not failed else ("warn" if added else "error")
+            self.bridge.toast.emit(f"Imported {added} account(s)"
+                                   + (f", {failed} need attention" if failed else ""), lvl)
+            self.bridge.accounts.emit()
+
+        threading.Thread(target=work, daemon=True).start()
+
     def kill(self, targets: list[RobloxInstance]):
         names = ", ".join(t.display_name for t in targets)
         r = QMessageBox.question(self, "Close Roblox", f"Close {names}? Unsaved progress in that game will be lost.")
@@ -437,6 +582,12 @@ class MainWindow(QMainWindow):
         self.p_instances.tick()
         if page is self.p_afk:
             self.p_afk.tick()
+        if page is self.p_accounts:
+            self.p_accounts.tick()
+        self._presence_counter += 1
+        if self._presence_counter >= 60:  # ~ every 30 s (tick is 500 ms)
+            self._presence_counter = 0
+            self.refresh_presence()
         eng = self.engine
         left = eng.seconds_left()
         dot = lambda col: f"<span style='color:{col}'>●</span>"

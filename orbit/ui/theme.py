@@ -82,6 +82,11 @@ I = {
     "resize": "", "memory": "", "cpu": "", "clock": "",
     "user": "", "save": "", "delete": "", "copy": "",
     "layers": "", "monitor": "", "leaf": "", "lock": "",
+    "add": "", "people": "", "globe": "", "link": "",
+    "key": "", "launch": "", "upload": "", "download": "",
+    "edit": "", "tag": "", "shuffle": "", "shield": "",
+    "signout": "", "person_add": "", "cookie": "", "search": "",
+    "dice": "", "cake": "", "wand": "",
 }
 
 
