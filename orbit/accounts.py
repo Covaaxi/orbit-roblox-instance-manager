@@ -122,6 +122,7 @@ class RobloxWeb:
     def __init__(self):
         self._csrf = ""
         self._lock = threading.Lock()
+        self._btid_cache: dict[str, int] = {}
 
     # ---- low level -------------------------------------------------------
     def _request(self, method: str, url: str, cookie: str = "", csrf: str = "",
@@ -285,56 +286,38 @@ class RobloxWeb:
         usable.sort(key=score)
         return usable[0]["id"]
 
-    def pick_server_in_region(self, place_id: str, cookie: str, region: str,
-                              probe: int = 8, log=lambda *a: None) -> str | None:
-        """A non-full server's jobId whose datacenter is in `region` (na/sa/eu/as/oc),
-        or None. Geolocates up to `probe` candidate servers' IPs — gentle + slow, so
-        this is the experimental region path. Falls back to None (caller uses best
-        ping) when nothing matches."""
-        want = _REGION_TO_CONTINENTS.get(region)
-        if not want:
-            return None
-        servers = self.list_servers(place_id, cookie=cookie)
-        usable = [s for s in servers if s["maxPlayers"] and s["playing"] < s["maxPlayers"]]
-        usable.sort(key=lambda s: (s["ping"] or 9999, s["playing"]))
-        cands = usable[:probe]
-        ip_by_job = {}
-        for s in cands:
-            ip = self.resolve_server_ip(place_id, s["id"], cookie)
-            if ip:
-                ip_by_job[s["id"]] = ip
-            time.sleep(0.4)   # be gentle on the join endpoint
-        geo = geolocate_ips(list(ip_by_job.values()))
-        for s in cands:
-            ip = ip_by_job.get(s["id"])
-            if ip and geo.get(ip, "") in want:
-                log("info", f"Region match: server in {geo.get(ip)} ({ip})")
-                return s["id"]
-        return None
+    def browser_tracker_id(self, cookie: str) -> int:
+        """The account's real browserTrackerId, read from the RBXEventTrackerV2 cookie
+        Roblox sets on a signed-in web request, and cached per account.
 
-    def resolve_server_ip(self, place_id: str, job_id: str, cookie: str) -> str | None:
-        """The datacenter IP of a specific server via the game-join negotiation, or
-        None. Used (sparingly) to geolocate a server for region preference. Requires
-        a valid cookie + CSRF. Call gently — this is the real join endpoint."""
-        csrf = self.csrf(cookie)
-        status, _h, body = self._request(
-            "POST", "https://gamejoin.roblox.com/v1/join-game-instance", cookie=cookie, csrf=csrf,
-            body={"placeId": int(place_id), "gameId": job_id, "gameJoinAttemptId": job_id},
-            extra={"Referer": "https://www.roblox.com/", "Origin": "https://www.roblox.com",
-                   "User-Agent": "Roblox/WinInet"})
-        if status != 200:
-            return None
-        try:
-            data = json.loads(body)
-        except Exception:
-            return None
-        ip = ((data.get("joinScript") or {}).get("Udmux") or {}).get("Address") \
-            or (data.get("joinScript") or {}).get("MachineAddress")
-        return ip or None
+        A genuine client always launches with the browser-tracker id tied to its own
+        session. Orbit used to send a fresh random number on every launch, which both
+        doesn't match the account and changes each time — exactly the shape of an
+        automated launcher. We now use the real value when we can read it, and
+        otherwise fall back to one stable id per account (never a new one each launch).
+        """
+        with self._lock:
+            if cookie in self._btid_cache:
+                return self._btid_cache[cookie]
+        btid = 0
+        if cookie:
+            try:
+                _s, headers, _b = self._request("GET", "https://www.roblox.com/home", cookie=cookie)
+                m = re.search(r"browserid=(\d+)", headers.get("Set-Cookie", "") or "")
+                if m:
+                    btid = int(m.group(1))
+            except Exception:
+                btid = 0
+        if not btid:
+            btid = random.randint(100_000_000_000, 999_999_999_999)   # stable fallback, cached below
+        with self._lock:
+            self._btid_cache[cookie] = btid
+        return btid
 
     def build_launch_uri(self, ticket: str, place_id: str = "", job_id: str = "",
-                         access_code: str = "", link_code: str = "", locale: str = "en_us") -> str:
-        btid = random.randint(10_000_000, 1_000_000_000_000)
+                         access_code: str = "", link_code: str = "", locale: str = "en_us",
+                         btid: int = 0) -> str:
+        btid = btid or random.randint(100_000_000_000, 999_999_999_999)
         base = "https://assetgame.roblox.com/game/PlaceLauncher.ashx"
         q = {"browserTrackerId": btid, "placeId": place_id, "isPlayTogetherGame": "false"}
         if access_code or link_code:
@@ -365,7 +348,8 @@ class RobloxWeb:
     def launch(self, account: Account, place_id: str = "", job_id: str = "",
                access_code: str = "", link_code: str = "", locale: str = "en_us") -> None:
         ticket = self.auth_ticket(account.cookie)
-        uri = self.build_launch_uri(ticket, place_id, job_id, access_code, link_code, locale=locale)
+        btid = self.browser_tracker_id(account.cookie)
+        uri = self.build_launch_uri(ticket, place_id, job_id, access_code, link_code, locale=locale, btid=btid)
         account.last_used = time.time()
         if place_id:
             account.last_place_id = place_id
@@ -384,32 +368,6 @@ def _first_error(body: bytes) -> str:
         return errs[0].get("message", "") if errs else ""
     except Exception:
         return ""
-
-
-# Orbit region code -> ip-api continentCode(s)
-_REGION_TO_CONTINENTS = {
-    "na": {"NA"}, "sa": {"SA"}, "eu": {"EU"}, "as": {"AS"}, "oc": {"OC"}, "af": {"AF"},
-}
-
-
-def geolocate_ips(ips: list[str]) -> dict[str, str]:
-    """Map each IP to its continent code (NA/SA/EU/AS/OC/AF) via the free ip-api
-    batch endpoint. Best-effort — returns {} on any failure. Sends only server IPs,
-    never any user data."""
-    uniq = [i for i in dict.fromkeys(ips) if i][:100]
-    if not uniq:
-        return {}
-    try:
-        req = urllib.request.Request(
-            "http://ip-api.com/batch?fields=query,continentCode,status",
-            data=json.dumps(uniq).encode("utf-8"),
-            headers={"Content-Type": "application/json", "User-Agent": "Orbit"})
-        with urllib.request.urlopen(req, timeout=8) as r:
-            data = json.loads(r.read())
-        return {d.get("query"): (d.get("continentCode") or "")
-                for d in data if isinstance(d, dict) and d.get("status") == "success"}
-    except Exception:
-        return {}
 
 
 # =========================================================================== store

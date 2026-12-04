@@ -453,28 +453,18 @@ class MainWindow(QMainWindow):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def smart_join(self, acc: Account, place_id: str, region: str = "auto"):
-        """Pick a healthy, non-full server for `place_id` and launch `acc` into it.
-        region "auto" uses the lowest reported ping; a specific region geolocates
-        candidate servers (experimental, slower)."""
-        self.toast(f"Finding a {'good' if region == 'auto' else region.upper()} server…", "info")
+    def smart_join(self, acc: Account, place_id: str):
+        """Pick a healthy, non-full server for `place_id` (lowest reported ping from
+        the public server list) and launch `acc` into it. Reads the public list only —
+        it never probes the game-join endpoint, which would look like automation."""
+        self.toast("Finding a good server…", "info")
         locale = getattr(self.settings, "locale", "en_us")
 
         def work():
             try:
                 web = self.store.web
                 cookie = acc.cookie or next((a.cookie for a in self.store.all() if a.cookie and a.valid), "")
-                job = None
-                if region and region != "auto":
-                    if not cookie:
-                        self.bridge.toast.emit("Region picking needs a signed-in account — using best ping", "warn")
-                    else:
-                        job = web.pick_server_in_region(place_id, cookie, region,
-                                                        log=lambda lvl, m: self.bridge.log.emit(lvl, m))
-                        if not job:
-                            self.bridge.toast.emit(f"No free {region.upper()} server found — using best ping", "warn")
-                if not job:
-                    job = web.pick_server(place_id, cookie=cookie)
+                job = web.pick_server(place_id, cookie=cookie)
                 if not job:
                     self.bridge.toast.emit("No joinable (non-full) servers found for that place", "warn")
                     return

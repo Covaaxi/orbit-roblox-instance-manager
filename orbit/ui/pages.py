@@ -39,13 +39,6 @@ LOCALES = [
     ("Tiếng Việt", "vi_vn"), ("Bahasa Indonesia", "id_id"),
 ]
 
-# Preferred server regions for Smart join (label, code used only by Orbit's picker)
-SERVER_REGIONS = [
-    ("Auto (best ping)", "auto"), ("North America", "na"), ("South America", "sa"),
-    ("Europe", "eu"), ("Asia", "as"), ("Oceania", "oc"),
-]
-
-
 # --------------------------------------------------------------------------- helpers
 def fmt_ago(ts: float | None) -> str:
     if not ts:
@@ -1096,7 +1089,7 @@ class SettingsPage(QWidget):
         lay.addWidget(hc)
 
         ac = Card(padding=22, spacing=8)
-        ac.lay.addWidget(card_header(I["info"], "About Orbit", "Roblox instance manager · v1.4.0", C["info"]))
+        ac.lay.addWidget(card_header(I["info"], "About Orbit", "Roblox instance manager · v1.4.1", C["info"]))
         p = label(f"Settings file: {SETTINGS_FILE}", "SectionHint", wrap=True)
         p.setTextInteractionFlags(Qt.TextSelectableByMouse)
         ac.lay.addWidget(p)
